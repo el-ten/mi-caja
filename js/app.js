@@ -4,7 +4,7 @@ import { sync, startAutoSync, isSyncing } from './sync.js';
 import { api, ServerError, resetDemo } from './api.js';
 import { buildBook, monthSummary, isCredit, EDITABLE_TYPES } from './book.js';
 import { formatAmountInput, caretAfterFormat, convertAmount, parseAmount, suggestedCategories, subcategoriesFor, money, centsToInput } from './ledger.js';
-import { parseCardNote, cardNote, cardConfig, payMonthFor, dueDate, monthAdd, statements, openStatements, lastRealRate, fixedSuggestions, paymentPlan } from './cards.js';
+import { parseCardNote, cardNote, cardConfig, payMonthFor, dueDate, monthAdd, statements, openStatements, lastRealRate, fixedSuggestions, paymentPlan, isUsdPerception } from './cards.js';
 import { makeCode, parseCode, validUrl, sheetId } from './connect.js';
 import { icon } from './icons.js';
 import { VERSION, VERSION_FECHA } from './version.js';
@@ -231,14 +231,21 @@ function readPay() {
   const st = currentStatement(), d = payDefaults(st);
   let rateCents = () => 0, rate = null;
   if (st.usd) { rate = convertAmount('1', 'USD', d.payRate).exchangeRate; rateCents = (oc) => convertAmount(centsToInput(oc), 'USD', d.payRate).cents; }
-  const items = paymentPlan(st, rateCents, 0).itemsTotal;
-  const paid = d.payAmount ? parseAmount(d.payAmount) : null;
-  return { st, d, rate, items, paid, plan: paymentPlan(st, rateCents, paid || 0) };
+  // "Pagué los dólares con dólares": lo que se escribe son los pesos; los dólares se compraron aparte a "rate"
+  // y no corresponde la percepción del 30 % (si estaba cargada, se saca de la cuenta).
+  const own = !!(st.usd && payDraft.payUsdOwn);
+  const perc = own ? st.items.filter(isUsdPerception) : [];
+  const rest = { items: st.items.filter((r) => !perc.includes(r)) };
+  const items = paymentPlan(rest, rateCents, 0).itemsTotal;
+  const usdArs = own ? rateCents(st.usd) : 0;
+  const pesos = d.payAmount ? parseAmount(d.payAmount) : null, paid = pesos == null ? null : pesos + usdArs;
+  return { st, d, rate, items, paid, pesos, usdArs, own, perc, plan: paymentPlan(rest, rateCents, paid || 0) };
 }
 function updatePayCalc() {
   const el = $('#payCalc'); if (!el) return;
   let x; try { x = readPay(); } catch (e) { el.innerHTML = `<span>${esc(e.message)}</span>`; return; }
-  const lines = [`Consumos cargados${x.st.usd ? ' con esa cotización' : ''}: <b>${money(x.items)}</b>`];
+  const lines = [`Consumos cargados${x.st.usd ? ' con esa cotización' : ''}${x.perc.length ? ', sin la percepción del 30 %' : ''}: <b>${money(x.items)}</b>`];
+  if (x.own) lines.push(`Dólares: ${usdFmt(x.st.usd)} = <b>${money(x.usdArs)}</b>${x.pesos != null ? ` · Pagaste en total <b>${money(x.paid)}</b>` : ''}`);
   if (x.paid != null) {
     const diff = x.paid - x.items;
     if (diff > 100) lines.push(`Diferencia: <b>${money(diff)}</b>. Se carga como "Impuestos y cargos del resumen" (percepciones, intereses, mantenimiento).`);
@@ -253,9 +260,10 @@ function payPage() {
   ${detailHead(`card:${st.account}|${st.month}`, 'Pagar resumen', `${st.account} · ${mesDe(st.month)} · ${st.items.length} ${st.items.length === 1 ? "consumo" : "consumos"}`)}
   <form id="payForm" class="form" autocomplete="off" novalidate>
     <div class="amount-card">
-      <div class="amount-top"><span class="f-label">Total que pagaste, en pesos</span></div>
+      <div class="amount-top"><span class="f-label">${st.usd && payDraft.payUsdOwn ? 'Pesos que pagaste (sin contar los dólares)' : 'Total que pagaste, en pesos'}</span></div>
       <div class="amount-line"><span class="amount-cur">$</span><input class="money" id="payAmount" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" placeholder="${esc(formatAmountInput(centsToInput(st.total)))}" value="${esc(d.payAmount)}" aria-label="Total pagado"></div>
-      ${st.usd ? `<div class="amount-rate"><span class="f-label">Cotización del dólar que te cobraron</span><input class="input" id="payRate" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" value="${esc(d.payRate)}"><span class="hint">Tenés ${usdFmt(st.usd)} en consumos en dólares.</span></div>` : ''}
+      ${st.usd ? `<label class="check"><input type="checkbox" id="payUsdOwn" ${payDraft.payUsdOwn ? 'checked' : ''}><span class="grow">Pagué los dólares con dólares<br><small class="muted">Así no se cobra la percepción del 30 %</small></span></label>
+      <div class="amount-rate"><span class="f-label">${payDraft.payUsdOwn ? 'Precio al que compraste los dólares' : 'Cotización del dólar que te cobraron'}</span><input class="input" id="payRate" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" value="${esc(d.payRate)}"><span class="hint">Tenés ${usdFmt(st.usd)} en consumos en dólares.</span></div>` : ''}
     </div>
     <div class="note note-calc" id="payCalc" aria-live="polite"></div>
     ${field('Pagaste desde', select('payFrom', 'payFrom', opts(from, d.payFrom)))}
@@ -275,6 +283,8 @@ async function doPay() {
   if (paid == null) throw Error('Poné el total que pagaste.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d.payDate) || d.payDate > today()) throw Error('Revisá la fecha de pago.');
   if (st.items.some((r) => store.ops.some((o) => o.id === r.opId && o.sent))) throw Error('Se está terminando de enviar un consumo. Probá en unos segundos.');
+  const { own, perc, pesos, usdArs } = readPay();
+  if (perc.length > 1 || (perc.length && plan.extra <= 100)) throw Error('Tenés cargada la percepción del 30 %, que no se cobra si pagás los dólares con dólares. Corregí ese consumo antes de registrar el pago.');
   let fixedN = 0;
   for (const { r, cents } of plan.items) {
     const cn = parseCardNote(r.notes);
@@ -288,14 +298,26 @@ async function doPay() {
     else await store.enqueue({ t: 'edit', key: r.id, prev: r, rec: next });
   }
   if (plan.extra > 100) {
+    // Si estaba cargada la percepción del 30 % (no se cobró), ese mismo registro pasa a ser los cargos del resumen.
+    if (perc.length) {
+      const r = perc[0], before = recOf(r);
+      const ch = { date: d.payDate, cents: plan.extra, originalCents: plan.extra, description: `Impuestos y cargos del resumen ${st.account}`,
+        notes: `Diferencia del resumen final. Antes era la percepción del 30 % (${money(r.cents)}), que no se cobró porque los dólares se pagaron con dólares.`,
+        ...(catList('Gasto').includes('Gastos bancarios') ? { category: 'Gastos bancarios', subcategory: (book.catalog.subcats || []).includes('Comisiones / mantenimiento') ? 'Comisiones / mantenimiento' : '' } : {}) };
+      const op = r.opId && store.ops.find((o) => o.id === r.opId);
+      if (op) await store.replaceOp(op.id, { rec: { ...op.rec, ...ch } });
+      else await store.enqueue({ t: 'edit', key: r.id, prev: r, rec: { ...before, ...ch } });
+    } else {
     const cats = catList('Gasto'), category = cats.includes('Gastos bancarios') ? 'Gastos bancarios' : cats.includes('Impuestos') ? 'Impuestos' : 'Otros gastos';
     const subcategory = category === 'Gastos bancarios' && (book.catalog.subcats || []).includes('Comisiones / mantenimiento') ? 'Comisiones / mantenimiento' : '';
     await store.enqueue({ t: 'add', rec: { id: store.newUuid(), type: 'Gasto', date: d.payDate, account: st.account, currency: 'ARS', originalCents: plan.extra, cents: plan.extra, exchangeRate: null,
       category, subcategory, description: `Impuestos y cargos del resumen ${st.account}`, notes: 'Diferencia entre lo pagado y los consumos cargados (percepciones, intereses, mantenimiento).',
       payment: 'Crédito', frequency: 'Variable', priority: 'Necesario', destination: '', direction: '' } });
+    }
   }
   await store.enqueue({ t: 'add', rec: { id: store.newUuid(), type: 'Transferencia propia', date: d.payDate, account: d.payFrom, currency: 'ARS', originalCents: paid, cents: paid, exchangeRate: null,
-    category: '', subcategory: '', description: `Pago resumen ${st.account} ${mesDe(st.month)}`, notes: rate ? `Cotización del dólar: ${String(rate).replace('.', ',')}` : '',
+    category: '', subcategory: '', description: `Pago resumen ${st.account} ${mesDe(st.month)}`,
+    notes: own ? `Pesos ${money(pesos)} + ${usdFmt(st.usd)} comprados a $ ${String(rate).replace('.', ',')} (${money(usdArs)}). Dólares pagados con dólares: sin percepción del 30 %.` : rate ? `Cotización del dólar: ${String(rate).replace('.', ',')}` : '',
     payment: 'Transferencia', frequency: '', priority: 'No aplica', destination: st.account, direction: '' } });
   payDraft = {}; cardSel = { account: st.account, month: d.payDate.slice(0, 7) };
   page = 'saved'; navigate('home');
@@ -652,6 +674,7 @@ document.addEventListener('change', (e) => {
     renderNow(); return;
   }
   if (id === 'date') { capture(); if (!draft.payMonthManual) delete draft.payMonth; draft.date = e.target.value || today(); renderNow(); return; }
+  if (id === 'payUsdOwn') { payDraft.payUsdOwn = e.target.checked ? '1' : ''; renderNow(); return; }
   if (id === 'payFrom' || id === 'payDate') { payDraft[id] = e.target.value || (id === 'payDate' ? today() : ''); renderNow(); return; }
   if (id === 'fMonth') { filters.month = e.target.value; showCount = 120; renderNow(); }
   if (id === 'fCat') { filters.cat = e.target.value; showCount = 120; renderNow(); }

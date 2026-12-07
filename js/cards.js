@@ -122,3 +122,6 @@ export function paymentPlan(st, rateCentsFn, paidCents) {
   const itemsTotal = items.reduce((t, x) => t + x.cents, 0);
   return { items, itemsTotal, extra: paidCents - itemsTotal };
 }
+
+// Percepción del 30 % (RG 5617, Ganancias / Bienes Personales): no se cobra la parte del resumen que se paga con dólares.
+export const isUsdPerception = (r) => r.currency !== 'USD' && /5617|percepci[oó]n.*(ganancias|bienes personales)/i.test(r.description || '');

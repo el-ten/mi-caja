@@ -71,3 +71,10 @@ test('caja: un pago a cualquier tarjeta baja el disponible, una compra con tarje
   const t = totals([g({ date: '2026-12-10', cents: 1000 }), { type: 'Transferencia propia', destination: 'Naranja X', cents: 1000, date: '2026-12-10' }], '2026-12', ['Naranja X']);
   assert.deepEqual([t.expense, t.cash], [1000, -1000]);
 });
+
+test('percepción del 30 %: se reconoce para sacarla si los dólares se pagan con dólares', async () => {
+  const { isUsdPerception } = await import('../js/cards.js');
+  assert.equal(isUsdPerception({ currency: 'ARS', description: 'Percepción RG 5617 ARCA (consumos en dólares)' }), true);
+  assert.equal(isUsdPerception({ currency: 'ARS', description: 'Percepción IVA (servicios digitales)' }), false);
+  assert.equal(isUsdPerception({ currency: 'ARS', description: 'Percepción Ganancias' }), true);
+});
