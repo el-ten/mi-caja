@@ -10,11 +10,11 @@ const g = (x) => ({ id: 'id' + ++n, type: 'Gasto', account: 'Naranja X', currenc
 const usd = (oc, rate, x) => g({ currency: 'USD', originalCents: oc, exchangeRate: String(rate), cents: Math.round(oc * rate), ...x });
 
 test('nota de la tarjeta: fecha de compra y cotización estimada, sin perder lo escrito', () => {
-  const s = cardNote({ purchase: '2026-11-07', estimated: true, rest: 'regalo' });
+  const s = cardNote({ purchase: '2026-11-07', estimated: true, prepaid: false, rest: 'regalo' });
   assert.equal(s, 'Compra 07/11/2026 · cotización estimada · regalo');
-  assert.deepEqual(parseCardNote(s), { purchase: '2026-11-07', estimated: true, rest: 'regalo' });
-  assert.deepEqual(parseCardNote('Compra 04/09/2026 · cuota 3 de 12'), { purchase: '2026-09-04', estimated: false, rest: 'cuota 3 de 12' });
-  assert.deepEqual(parseCardNote(''), { purchase: null, estimated: false, rest: '' });
+  assert.deepEqual(parseCardNote(s), { purchase: '2026-11-07', estimated: true, prepaid: false, rest: 'regalo' });
+  assert.deepEqual(parseCardNote('Compra 04/09/2026 · cuota 3 de 12'), { purchase: '2026-09-04', estimated: false, prepaid: false, rest: 'cuota 3 de 12' });
+  assert.deepEqual(parseCardNote(''), { purchase: null, estimated: false, prepaid: false, rest: '' });
 });
 
 test('en qué resumen entra una compra (cierre 27, vence 10)', () => {
@@ -77,4 +77,25 @@ test('percepción del 30 %: se reconoce para sacarla si los dólares se pagan co
   assert.equal(isUsdPerception({ currency: 'ARS', description: 'Percepción RG 5617 ARCA (consumos en dólares)' }), true);
   assert.equal(isUsdPerception({ currency: 'ARS', description: 'Percepción IVA (servicios digitales)' }), false);
   assert.equal(isUsdPerception({ currency: 'ARS', description: 'Percepción Ganancias' }), true);
+});
+
+test('adelantar un pago: el consumo pasa al mes en que se pagó y sale del resumen', async () => {
+  const { payable } = await import('../js/cards.js');
+  const pileta = g({ account: 'Mercado Pago crédito', date: '2026-12-15', description: 'Cuota 1/2 pileta', cents: 3300000, originalCents: 3300000, notes: 'Compra 08/12/2026 · pagado por adelantado' });
+  assert.equal(parseCardNote(pileta.notes).prepaid, true);
+  assert.equal(cardNote(parseCardNote(pileta.notes)), 'Compra 08/12/2026 · pagado por adelantado');
+  const adelanto = { type: 'Transferencia propia', destination: 'Mercado Pago crédito', date: '2026-12-15', cents: 3300000, description: 'Adelanto de pago Mercado Pago crédito' };
+  const camaras = g({ account: 'Mercado Pago crédito', date: '2027-01-10', description: 'Cámaras 1/3', cents: 9700000, originalCents: 9700000 });
+  // Diciembre: el resumen ya estaba pagado el 9; el adelanto no lo cambia
+  const pagoDic = { type: 'Transferencia propia', destination: 'Mercado Pago crédito', date: '2026-12-09', cents: 1715925, description: 'Pago resumen' };
+  const estac = g({ account: 'Mercado Pago crédito', date: '2026-12-09', cents: 1710000, originalCents: 1710000 });
+  let all = statements([estac, pagoDic, pileta, adelanto, camaras], catalog);
+  const dic = all.find((s) => s.month === '2026-12'), ene = all.find((s) => s.month === '2027-01');
+  assert.deepEqual([dic.paid, dic.prepaidCents, ene.paid, ene.total], [true, 3300000, false, 9700000]);
+  // Si el resumen de diciembre todavía no se pagó, el adelanto no lo marca como pagado y no entra en lo que falta pagar
+  all = statements([estac, pileta, adelanto], catalog);
+  const d2 = all.find((s) => s.month === '2026-12');
+  assert.equal(d2.paid, false); assert.equal(payable(d2).total, 1710000); assert.equal(payable(d2).items.length, 1);
+  // Solo el adelanto en el mes: pagado
+  assert.equal(statements([pileta, adelanto], catalog)[0].paid, true);
 });

@@ -4,7 +4,7 @@ import { sync, startAutoSync, isSyncing } from './sync.js';
 import { api, ServerError, resetDemo } from './api.js';
 import { buildBook, monthSummary, isCredit, EDITABLE_TYPES } from './book.js';
 import { formatAmountInput, caretAfterFormat, convertAmount, parseAmount, suggestedCategories, subcategoriesFor, money, centsToInput } from './ledger.js';
-import { parseCardNote, cardNote, cardConfig, payMonthFor, dueDate, monthAdd, statements, openStatements, lastRealRate, fixedSuggestions, paymentPlan, isUsdPerception } from './cards.js';
+import { parseCardNote, cardNote, cardConfig, payMonthFor, dueDate, monthAdd, statements, openStatements, lastRealRate, fixedSuggestions, paymentPlan, isUsdPerception, payable } from './cards.js';
 import { makeCode, parseCode, validUrl, sheetId } from './connect.js';
 import { icon } from './icons.js';
 import { VERSION, VERSION_FECHA } from './version.js';
@@ -49,7 +49,7 @@ let book = buildBook(null, []);
 let page = 'home', mode = 'Gasto', draft = {}, editing = null, detailId = null, connectOpen = false;
 let filters = { month: '', type: 'Todos', cat: '', q: '' }, showCount = 120, historyY = 0;
 // Tarjeta: resumen que se está mirando ({ account, month }), lo que se está escribiendo en "Pagar resumen" y si se ven los fijos.
-let cardSel = null, payDraft = {}, fixedOpen = false, returnTo = '';
+let cardSel = null, payDraft = {}, fixedOpen = false, returnTo = '', advDraft = {};
 let pendingRender = false, busy = false, swWaiting = null, swReady = false;
 
 // ---------- utilidades ----------
@@ -90,7 +90,8 @@ function movCard(r) {
   const sub = r.type === 'Transferencia propia' ? `${r.account} → ${r.destination}` : [r.category || r.type, r.account].filter(Boolean).join(' · ');
   const cn = r.payment === 'Crédito' ? parseCardNote(r.notes) : null;
   const chip = (r.status === 'failed' ? '<span class="chip chip-err">No se pudo enviar</span>' : r.status === 'pending' ? `<span class="chip chip-warn">${r.editOf ? 'Corrección sin subir' : 'Sin subir'}</span>` : '')
-    + (cn && cn.estimated && r.currency === 'USD' ? '<span class="chip chip-info">Dólar estimado</span>' : '');
+    + (cn && cn.estimated && r.currency === 'USD' ? '<span class="chip chip-info">Dólar estimado</span>' : '')
+    + (cn && cn.prepaid ? '<span class="chip chip-info">Pagado por adelantado</span>' : '');
   return `<button type="button" class="card tap row-flex mov" data-detail="${esc(r.id)}">
     <span class="crop ${crop}">${icon(ic, 22)}</span>
     <span class="grow"><span class="ct">${esc(r.description || r.subcategory || r.category || r.type)}</span><span class="sub">${esc(sub)}</span>${chip ? `<span class="mov-chips">${chip}</span>` : ''}</span>
@@ -182,11 +183,13 @@ function cardPage() {
     ${st.ars || !st.usd ? `<div class="kv"><span class="k">Consumos en pesos</span><span class="v">${money(st.ars)}</span></div>` : ''}
     ${st.usd ? `<div class="kv"><span class="k">Consumos en dólares</span><span class="v">${usdFmt(st.usd)} ≈ ${money(st.usdArs)}</span></div>` : ''}
     <div class="kv"><span class="k">${st.estimated ? 'Total estimado' : 'Total'}</span><span class="v strong">${money(st.total)}</span></div>
-    ${st.paid ? `<div class="kv"><span class="k">Pagaste</span><span class="v strong">${money(paidCents)}</span></div>` : ''}
+    ${st.prepaidCents ? `<div class="kv"><span class="k">Adelantado este mes</span><span class="v">${money(st.prepaidCents)}</span></div>` : ''}
+    ${st.paid ? `<div class="kv"><span class="k">Pagaste</span><span class="v strong">${money(paidCents)}</span></div>` : st.prepaidCents ? `<div class="kv"><span class="k">Queda por pagar</span><span class="v strong">${money(payable(st).total)}</span></div>` : ''}
     ${st.estimated ? '<p class="hint">Los dólares están a la última cotización que pagaste. Al pagar el resumen ponés la real y se corrigen todos juntos.</p>' : ''}
   </div>
   <div class="btn-col">
-    ${!st.paid && st.items.length ? `<button class="btn btn-primary btn-lg btn-block" type="button" data-pay-open>${icon('check', 20)} Pagar resumen</button>` : ''}
+    ${!st.paid && payable(st).items.length ? `<button class="btn btn-primary btn-lg btn-block" type="button" data-pay-open>${icon('check', 20)} Pagar resumen</button>` : ''}
+    ${!st.paid && payable(st).items.some((r) => r.currency !== 'USD') ? `<button class="btn btn-soft btn-block" type="button" data-advance-open>${icon('clock', 20)} Adelantar un pago</button>` : ''}
     ${fixed.length ? `<button class="btn btn-soft btn-block" type="button" id="toggleFixed">${icon('refresh', 20)} Cargar gastos fijos (${fixed.length})</button>` : ''}
     ${!st.paid ? `<button class="btn btn-ghost btn-block" type="button" data-card-add>${icon('plus', 20)} Agregar un consumo</button>` : ''}
   </div>
@@ -228,7 +231,7 @@ function payDefaults(st) {
   };
 }
 function readPay() {
-  const st = currentStatement(), d = payDefaults(st);
+  const st = payable(currentStatement()), d = payDefaults(st);
   let rateCents = () => 0, rate = null;
   if (st.usd) { rate = convertAmount('1', 'USD', d.payRate).exchangeRate; rateCents = (oc) => convertAmount(centsToInput(oc), 'USD', d.payRate).cents; }
   // "Pagué los dólares con dólares": lo que se escribe son los pesos; los dólares se compraron aparte a "rate"
@@ -255,7 +258,7 @@ function updatePayCalc() {
   el.innerHTML = lines.map((l) => `<span>${l}</span>`).join('');
 }
 function payPage() {
-  const st = currentStatement(), d = payDefaults(st), from = nonCredit();
+  const st = payable(currentStatement()), d = payDefaults(st), from = nonCredit();
   return `<div class="page">
   ${detailHead(`card:${st.account}|${st.month}`, 'Pagar resumen', `${st.account} · ${mesDe(st.month)} · ${st.items.length} ${st.items.length === 1 ? "consumo" : "consumos"}`)}
   <form id="payForm" class="form" autocomplete="off" novalidate>
@@ -275,6 +278,46 @@ function payPage() {
       <button class="btn btn-ghost btn-block" type="button" data-card="${esc(st.account)}|${st.month}">Volver al resumen</button>
     </div>
   </form></div>`;
+}
+// Adelantar un pago: elegís consumos del resumen (en pesos), se pagan hoy y pasan a contar en este mes.
+function advItems() { return payable(currentStatement()).items.filter((r) => r.currency !== 'USD'); }
+function advPage() {
+  const st = currentStatement(), items = advItems(), from = nonCredit();
+  const sel = new Set(advDraft.sel || []), sum = items.filter((r) => sel.has(r.id)).reduce((t, r) => t + r.cents, 0);
+  const fromAcc = advDraft.from || (from.includes('Mercado Pago') && /mercado pago/i.test(st.account) ? 'Mercado Pago' : from.includes('Banco') ? 'Banco' : from[0]);
+  const date = advDraft.date || today();
+  return `<div class="page">
+  ${detailHead(`card:${st.account}|${st.month}`, 'Adelantar un pago', `${st.account} · resumen de ${mesDe(st.month)}`)}
+  <div class="card"><p class="prose">Marcá lo que pagaste antes del vencimiento. Esos consumos pasan a contar como gasto del día que pagaste y salen del resumen.</p>
+    ${items.map((r) => `<label class="check"><input type="checkbox" class="adv" value="${esc(r.id)}" ${sel.has(r.id) ? 'checked' : ''}><span class="grow">${esc(r.description || r.category)}</span><b>${money(r.cents)}</b></label>`).join('')}
+    ${payable(st).items.some((r) => r.currency === 'USD') ? '<p class="hint">Los consumos en dólares se pagan con el resumen.</p>' : ''}
+  </div>
+  <div class="card"><div class="kv"><span class="k">Total a adelantar</span><span class="v strong" id="advSum">${money(sum)}</span></div></div>
+  ${field('Pagaste desde', select('advFrom', 'advFrom', opts(from, fromAcc)))}
+  ${field('Fecha del pago', `<div class="input pick-wrap"><span class="pick-shown">${date === today() ? 'Hoy · ' : ''}${shortDate(date)}</span>${icon('calendar', 20)}<input class="pick-native" type="date" id="advDate" value="${esc(date)}" max="${today()}" aria-label="Fecha del pago"></div>`)}
+  <p class="err" id="advError" role="alert"></p>
+  <div class="btn-col"><button class="btn btn-primary btn-lg btn-block" type="button" id="advSave">${icon('check', 20)} Registrar adelanto</button></div>
+  </div>`;
+}
+async function doAdvance() {
+  const st = currentStatement(), items = advItems(), sel = new Set(advDraft.sel || []);
+  const picked = items.filter((r) => sel.has(r.id));
+  if (!picked.length) throw Error('Marcá al menos un consumo.');
+  const from = advDraft.from || $('#advFrom').value, date = advDraft.date || today();
+  if (date > today()) throw Error('Revisá la fecha.');
+  if (picked.some((r) => store.ops.some((o) => o.id === r.opId && o.sent))) throw Error('Se está terminando de enviar un consumo. Probá en unos segundos.');
+  for (const r of picked) {
+    const cn = parseCardNote(r.notes), ch = { date, notes: cardNote({ ...cn, purchase: cn.purchase || r.date, prepaid: true }) };
+    const op = r.opId && store.ops.find((o) => o.id === r.opId);
+    if (op) await store.replaceOp(op.id, { rec: { ...op.rec, ...ch } });
+    else await store.enqueue({ t: 'edit', key: r.id, prev: r, rec: { ...recOf(r), ...ch } });
+  }
+  const sum = picked.reduce((t, r) => t + r.cents, 0);
+  await store.enqueue({ t: 'add', rec: { id: store.newUuid(), type: 'Transferencia propia', date, account: from, currency: 'ARS', originalCents: sum, cents: sum, exchangeRate: null,
+    category: '', subcategory: '', description: `Adelanto de pago ${st.account}`, notes: `Adelanto de: ${picked.map((r) => r.description || r.category).join(', ')} (resumen de ${mesDe(st.month)}).`,
+    payment: 'Transferencia', frequency: '', priority: 'No aplica', destination: st.account, direction: '' } });
+  advDraft = {}; page = 'saved'; navigate('home');
+  toast(`Adelanto registrado: ${money(sum)}. Cuenta como gasto de ${mesDe(date.slice(0, 7))}.`, 'ok', 3000);
 }
 const REC_KEYS = ['id', 'type', 'date', 'account', 'currency', 'originalCents', 'cents', 'exchangeRate', 'category', 'subcategory', 'description', 'notes', 'payment', 'frequency', 'priority', 'destination', 'direction'];
 const recOf = (r) => Object.fromEntries(REC_KEYS.map((k) => [k, r[k] ?? (k === 'exchangeRate' ? null : '')]));
@@ -576,8 +619,8 @@ function renderNow() {
   renderSync();
   if (!store.config.mode) { document.body.classList.add('welcome'); $('#view').innerHTML = welcome(); $('#overlay').innerHTML = ''; return; }
   document.body.classList.remove('welcome');
-  if ((page === 'card' || page === 'pay') && !cardSel) page = 'home';
-  $('#view').innerHTML = page === 'home' ? home() : page === 'form' ? form() : page === 'history' ? history() : page === 'card' ? cardPage() : page === 'pay' ? payPage() : settings();
+  if ((page === 'card' || page === 'pay' || page === 'advance') && !cardSel) page = 'home';
+  $('#view').innerHTML = page === 'home' ? home() : page === 'form' ? form() : page === 'history' ? history() : page === 'card' ? cardPage() : page === 'pay' ? payPage() : page === 'advance' ? advPage() : settings();
   $('#tabbar').querySelectorAll('button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.page === page)));
   placeGlider();
   const r = detailId && book.rows.find((x) => x.id === detailId);
@@ -609,6 +652,8 @@ document.addEventListener('click', async (e) => {
   if (b.dataset.paymonth) { capture(); draft.payMonth = b.dataset.paymonth; draft.payMonthManual = '1'; renderNow(); return; }
   if (b.dataset.card) { const [account, month] = b.dataset.card.split('|'); cardSel = { account, month }; fixedOpen = false; navigate('card'); return; }
   if (b.dataset.payOpen !== undefined) { payDraft = {}; navigate('pay'); return; }
+  if (b.dataset.advanceOpen !== undefined) { advDraft = {}; navigate('advance'); return; }
+  if (b.id === 'advSave') { b.disabled = true; try { await doAdvance(); } catch (err) { const el = $('#advError'); if (el) el.textContent = err.message; b.disabled = false; } return; }
   if (b.dataset.cardAdd !== undefined) { editing = null; mode = 'Gasto'; draft = { account: cardSel.account, payMonth: cardSel.month, payMonthManual: '1' }; navigate('form'); returnTo = 'card'; return; }
   if (b.id === 'toggleFixed') { fixedOpen = !fixedOpen; renderNow(); return; }
   if (b.id === 'loadFixed') { b.disabled = true; try { await loadFixed(); } catch (err) { toast(err.message, 'err', 5000); b.disabled = false; } return; }
@@ -674,6 +719,12 @@ document.addEventListener('change', (e) => {
     renderNow(); return;
   }
   if (id === 'date') { capture(); if (!draft.payMonthManual) delete draft.payMonth; draft.date = e.target.value || today(); renderNow(); return; }
+  if (e.target.classList.contains('adv')) {
+    const sel = new Set(advDraft.sel || []); e.target.checked ? sel.add(e.target.value) : sel.delete(e.target.value); advDraft.sel = [...sel];
+    const el = $('#advSum'); if (el) el.textContent = money(advItems().filter((r) => sel.has(r.id)).reduce((t, r) => t + r.cents, 0));
+    return;
+  }
+  if (id === 'advFrom' || id === 'advDate') { advDraft[id === 'advFrom' ? 'from' : 'date'] = e.target.value || (id === 'advDate' ? today() : ''); renderNow(); return; }
   if (id === 'payUsdOwn') { payDraft.payUsdOwn = e.target.checked ? '1' : ''; renderNow(); return; }
   if (id === 'payFrom' || id === 'payDate') { payDraft[id] = e.target.value || (id === 'payDate' ? today() : ''); renderNow(); return; }
   if (id === 'fMonth') { filters.month = e.target.value; showCount = 120; renderNow(); }

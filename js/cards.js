@@ -10,18 +10,19 @@ const fdate = (s) => (s ? s.split('-').reverse().join('/') : '');
 export const DEFAULT_CLOSE = 27, DEFAULT_DUE = 10;
 
 export function parseCardNote(notes) {
-  let purchase = null, estimated = false;
+  let purchase = null, estimated = false, prepaid = false;
   const rest = [];
   for (const raw of String(notes || '').split(' · ')) {
     const p = raw.trim(); let m;
     if ((m = /^compra (\d{1,2})\/(\d{1,2})\/(\d{4})$/i.exec(p))) purchase = `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
     else if (/^cotizaci[oó]n estimada$/i.test(p)) estimated = true;
+    else if (/^pagado por adelantado$/i.test(p)) prepaid = true;
     else if (p) rest.push(p);
   }
-  return { purchase, estimated, rest: rest.join(' · ') };
+  return { purchase, estimated, prepaid, rest: rest.join(' · ') };
 }
-export function cardNote({ purchase, estimated, rest }) {
-  return [purchase ? `Compra ${fdate(purchase)}` : '', estimated ? 'cotización estimada' : '', (rest || '').trim()].filter(Boolean).join(' · ');
+export function cardNote({ purchase, estimated, prepaid, rest }) {
+  return [purchase ? `Compra ${fdate(purchase)}` : '', estimated ? 'cotización estimada' : '', prepaid ? 'pagado por adelantado' : '', (rest || '').trim()].filter(Boolean).join(' · ');
 }
 
 export function monthAdd(ym, n) { const [y, m] = ym.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`; }
@@ -52,10 +53,13 @@ export function statements(rows, catalog) {
     }
     for (const [month, items] of byMonth) {
       const payments = rows.filter((t) => t.type === 'Transferencia propia' && t.destination === account && (t.date || '').startsWith(month));
+      // Consumos adelantados: pasan al mes en que se pagaron y no cuentan para el pago del resumen.
+      const regular = items.filter((r) => !parseCardNote(r.notes).prepaid);
+      const paid = regular.length ? payments.some((t) => !isAdvance(t)) : payments.length > 0;
       const ars = items.filter((r) => r.currency !== 'USD').reduce((t, r) => t + r.cents, 0);
       const usdItems = items.filter((r) => r.currency === 'USD');
       out.push({
-        account, month, items, payments, paid: payments.length > 0,
+        account, month, items, payments, paid, prepaidCents: items.reduce((t, r) => t + (regular.includes(r) ? 0 : r.cents), 0),
         ars, usd: usdItems.reduce((t, r) => t + r.originalCents, 0), usdArs: usdItems.reduce((t, r) => t + r.cents, 0),
         total: items.reduce((t, r) => t + r.cents, 0), estimated: usdItems.some((r) => parseCardNote(r.notes).estimated),
         due: items.map((r) => r.date).sort()[0],
@@ -63,6 +67,13 @@ export function statements(rows, catalog) {
     }
   }
   return out.sort((a, b) => a.month.localeCompare(b.month) || a.account.localeCompare(b.account));
+}
+export const isAdvance = (t) => /^adelanto/i.test(t.description || '');
+// El resumen sin los consumos ya adelantados: lo que se paga al vencimiento.
+export function payable(st) {
+  const items = st.items.filter((r) => !parseCardNote(r.notes).prepaid), usd = items.filter((r) => r.currency === 'USD');
+  return { ...st, items, ars: items.filter((r) => r.currency !== 'USD').reduce((t, r) => t + r.cents, 0), usd: usd.reduce((t, r) => t + r.originalCents, 0),
+    usdArs: usd.reduce((t, r) => t + r.cents, 0), total: items.reduce((t, r) => t + r.cents, 0) };
 }
 // Los que faltan pagar (de los últimos meses, para no arrastrar historia vieja).
 export function openStatements(rows, catalog, todayIso) {
