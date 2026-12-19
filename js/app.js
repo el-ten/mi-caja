@@ -4,12 +4,13 @@ import { sync, startAutoSync, isSyncing } from './sync.js';
 import { api, ServerError, resetDemo } from './api.js';
 import { buildBook, monthSummary, isCredit, EDITABLE_TYPES } from './book.js';
 import { formatAmountInput, caretAfterFormat, convertAmount, parseAmount, suggestedCategories, subcategoriesFor, money, centsToInput } from './ledger.js';
+import { fundState, withdrawalSplit, provisionalUnits, invAccounts, DEFAULT_FUND } from './invest.js';
 import { parseCardNote, cardNote, cardConfig, payMonthFor, dueDate, monthAdd, statements, openStatements, lastRealRate, fixedSuggestions, paymentPlan, isUsdPerception, payable } from './cards.js';
 import { makeCode, parseCode, validUrl, sheetId } from './connect.js';
 import { icon } from './icons.js';
 import { VERSION, VERSION_FECHA } from './version.js';
 
-const LATEST_SERVER = 4; // versión de gas/Code.gs que espera esta app (ver SERVER_VERSION en core.js)
+const LATEST_SERVER = 5; // versión de gas/Code.gs que espera esta app (ver SERVER_VERSION en core.js)
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -129,6 +130,7 @@ function home() {
   </div>
   ${!book.rows.length && store.snapshot ? `<button type="button" class="note note-btn" data-new="Saldo inicial">${icon('wallet', 20)}<span><b>Primer paso:</b> cargá cuánta plata tenés hoy en cada cuenta.</span>${icon('right', 18)}</button>` : ''}
   ${cardsSection()}
+  ${invSection()}
   ${installNudge()}
   <section class="sec"><div class="sec-head"><h2 class="sec-title">Últimos movimientos</h2>${book.rows.length > 6 ? '<button type="button" class="link" data-page="history">Ver todos</button>' : ''}</div>
   <div class="list">${book.rows.filter((r) => (r.date || '') <= today()).slice(0, 6).map(movCard).join('') || emptyState('wallet', 'Sin movimientos', 'Cargá tu primer gasto con los botones de arriba.')}</div></section>
@@ -144,7 +146,7 @@ function installNudge() {
 
 // ---------- Tarjetas ----------
 const mesDe = (ym) => MESES[Number(ym.slice(5, 7)) - 1] + (ym.slice(0, 4) !== String(new Date().getFullYear()) ? ' ' + ym.slice(0, 4) : '');
-const nonCredit = () => book.catalog.accounts.map((a) => a.name).filter((a) => !isCredit(book.catalog, a));
+const nonCredit = () => book.catalog.accounts.map((a) => a.name).filter((a) => !isCredit(book.catalog, a) && !invAccounts(book.catalog).includes(a));
 // Encabezado verde con flecha para volver (igual que las fichas de Don Enrique). back: 'home' o 'card:Cuenta|mes'.
 function detailHead(back, title, sub) {
   const attr = back.startsWith('card:') ? `data-card="${esc(back.slice(5))}"` : `data-page="${back}"`;
@@ -367,13 +369,204 @@ async function doPay() {
   toast(`Pago registrado${rate && st.usd ? ' con el dólar a ' + String(rate).replace('.', ',') : ''}. Se envía solo.`, 'ok', 3000);
 }
 
+// ---------- Inversiones (fondo con cuotapartes) ----------
+let invMode = 'aporte', invDraft = {}, invConfirmId = null;
+const fmtU = (n) => (n == null ? '—' : Number(n).toLocaleString('es-AR', { minimumFractionDigits: 3, maximumFractionDigits: 6 }));
+const fmtV = (v) => `$ ${Number(v).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+const fmtPct = (p) => (p == null ? '' : `${Math.abs(p) < 0.00005 ? '' : p > 0 ? '+' : '−'}${Math.abs(p * 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`);
+const signed = (c) => (c == null ? '—' : `${c >= 0 ? '+' : '−'}${money(Math.abs(c))}`);
+// Número con decimales escrito en el celular (1.543,25 · 1543,25 · 799,627).
+function parseDec(raw) {
+  let s = String(raw || '').trim().replace(/\s/g, '');
+  if (!s) return NaN;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+}
+function invFund() { const i = book.inv; return (i.movs[0] && i.movs[0].fund) || (i.values[0] && i.values[0].fund) || DEFAULT_FUND; }
+function invState() { return fundState(book.inv.movs, book.inv.values, invFund()); }
+const invCanWrite = () => store.config.mode === 'demo' || book.inv.available;
+const invAccount = () => invAccounts(book.catalog)[0] || '';
+const liquidAccounts = () => nonCredit();
+function nextBusinessDay(iso) { const d = new Date(iso + 'T12:00:00'); do d.setDate(d.getDate() + 1); while (d.getDay() === 0 || d.getDay() === 6); return iso8601(d); }
+function iso8601(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+
+function invSection() {
+  const s = invState();
+  if (!s.movs.length && !s.last) {
+    if (!invCanWrite()) return '';
+    return `<section class="sec"><div class="sec-head"><h2 class="sec-title">Inversiones</h2></div><button type="button" class="card tap row-flex mov" data-page="inv"><span class="crop crop-blue">${icon('chart', 22)}</span><span class="grow"><span class="ct">Fondo de inversión</span><span class="sub">Llevá tu fondo con cuotapartes</span></span>${icon('right', 18)}</button></section>`;
+  }
+  const me = s.holders.find((h) => h.name === 'Yo') || s.holders[0];
+  const others = s.holders.filter((h) => h !== me && h.value != null);
+  return `<section class="sec"><div class="sec-head"><h2 class="sec-title">Inversiones</h2></div>
+  <button type="button" class="card tap row-flex mov" data-page="inv">
+    <span class="crop crop-blue">${icon('chart', 22)}</span>
+    <span class="grow"><span class="ct">${esc(s.fund)}</span><span class="sub">${me ? `Tu parte · ganancia ${signed(me.gain)}${me.gainPct != null ? ` (${fmtPct(me.gainPct)})` : ''}` : 'Sin aportes tuyos'}</span>
+    ${others.length ? `<span class="sub">${others.map((h) => `${esc(h.name)}: ${money(h.value)} (aparte)`).join(' · ')}</span>` : ''}
+    ${s.pending.length ? '<span class="mov-chips"><span class="chip chip-warn">Aporte por confirmar</span></span>' : ''}</span>
+    <span class="mov-amt"><b class="lit">${me && me.value != null ? money(me.value) : '—'}</b><small>no suma al disponible</small></span></button></section>`;
+}
+
+function invPage() {
+  const s = invState(), can = invCanWrite();
+  const sub = s.last ? `${s.fund} · cuotaparte ${fmtV(s.last.value)} al ${fdate(s.last.date)}` : `${s.fund} · todavía sin valor de cuotaparte`;
+  const hist = [...s.movs.map((m) => ({ k: 'm', d: m.date, o: m.order || 0, m })), ...book.inv.values.filter((v) => v.fund === s.fund).map((v) => ({ k: 'v', d: v.date, o: v.order || 0, v }))]
+    .sort((a, b) => b.d.localeCompare(a.d) || b.o - a.o);
+  const syncChip = (x) => (x.sync === 'failed' ? `<span class="chip chip-err">No se pudo enviar</span>` : x.sync === 'pending' ? '<span class="chip chip-warn">Sin subir</span>' : '');
+  return `<div class="page">
+  ${invHead('home', 'Inversiones', sub)}
+  ${!can ? `<a class="note note-warn note-btn" href="guia.html#actualizar">${icon('alert', 20)}<span>Para guardar inversiones en tu planilla hay que actualizar el programa de la planilla (versión 5). Tocá para ver cómo.</span>${icon('right', 18)}</a>` : ''}
+  <div class="card">
+    <div class="kv"><span class="k">Valor total del fondo</span><span class="v strong">${s.total != null ? money(s.total) : '—'}</span></div>
+    <div class="kv"><span class="k">Cuotapartes en total</span><span class="v">${fmtU(s.totalUnits)}</span></div>
+    ${s.last && s.last.date < today() ? `<p class="hint">El último valor de cuotaparte es del ${fdate(s.last.date)}. Cargá el de hoy para ver lo actualizado.</p>` : ''}
+  </div>
+  ${s.pending.map((m) => `<div class="note note-warn">${icon('clock', 20)}<span class="grow">Aporte de <b>${esc(m.holder)}</b> por confirmar: ${money(m.cents)} · ${fmtU(m.units)} cuotapartes provisorias.</span>${can ? `<button class="btn btn-soft btn-sm" type="button" data-inv-confirm="${esc(m.id)}">Confirmar</button>` : ''}</div>`).join('')}
+  ${s.holders.map((h) => `<div class="card">
+    <div class="row-flex"><b class="grow">${esc(h.name)}${h.name === 'Yo' ? '' : ' <small class="muted">(no suma a tu disponible)</small>'}</b><span class="chip chip-info">${(h.share * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })} %</span></div>
+    <div class="kv"><span class="k">Puso (neto)</span><span class="v">${money(h.net)}</span></div>
+    <div class="kv"><span class="k">Cuotapartes</span><span class="v">${fmtU(h.units)}</span></div>
+    <div class="kv"><span class="k">Vale hoy</span><span class="v strong">${h.value != null ? money(h.value) : '—'}</span></div>
+    <div class="kv"><span class="k">Ganó</span><span class="v ${h.gain >= 0 ? 'lit-in' : 'lit-out'}">${signed(h.gain)}${h.gainPct != null ? ` · ${fmtPct(h.gainPct)}` : ''}</span></div>
+    ${h.pendingUnits ? `<p class="hint">Incluye ${fmtU(h.pendingUnits)} cuotapartes provisorias (aporte sin confirmar).</p>` : ''}
+    ${h.withdrawn ? `<p class="hint">Retiró ${money(h.withdrawn)}: ${money(h.gainOut)} de ganancia y ${money(h.capitalOut)} de capital.</p>` : ''}
+  </div>`).join('') || emptyState('piggy', 'Sin movimientos', 'Cargá el valor de la cuotaparte y el primer aporte.')}
+  ${can ? `<section class="sec"><div class="tiles tiles-3">
+    <button type="button" class="tile tile-gold" data-inv-new="value"><span class="tile-ic">${icon('chart', 26)}</span><b>Valor de cuotaparte</b><small>El de hoy, desde Cocos</small></button>
+    <button type="button" class="tile tile-green" data-inv-new="aporte"><span class="tile-ic">${icon('in', 26)}</span><b>Aporte</b><small>Poner plata en el fondo</small></button>
+    <button type="button" class="tile tile-earth" data-inv-new="retiro"><span class="tile-ic">${icon('out', 26)}</span><b>Retiro</b><small>Sacar plata (24 h hábiles)</small></button>
+  </div></section>` : ''}
+  <section class="sec"><h2 class="sec-title">Historial del fondo</h2><div class="list">
+    ${hist.map((x) => x.k === 'v' ? `<div class="card row-flex mov"><span class="crop crop-gold">${icon('chart', 20)}</span><span class="grow"><span class="ct">Valor de cuotaparte</span><span class="sub">${fdate(x.v.date)}${x.v.notes ? ' · ' + esc(x.v.notes) : ''}</span>${syncChip(x.v) ? `<span class="mov-chips">${syncChip(x.v)}</span>` : ''}</span><span class="mov-amt"><b>${fmtV(x.v.value)}</b></span></div>`
+      : `<div class="card row-flex mov"><span class="crop ${x.m.kind === 'Aporte' ? 'crop-fuel-in' : 'crop-fuel-out'}">${icon(x.m.kind === 'Aporte' ? 'in' : 'out', 20)}</span>
+        <span class="grow"><span class="ct">${x.m.kind} · ${esc(x.m.holder)}</span><span class="sub">${fdate(x.m.date)} · ${fmtU(x.m.units)} cp a ${fmtV(x.m.value)}${x.m.displayId ? ' · ' + esc(x.m.displayId) : ''}</span>
+        ${x.m.kind === 'Retiro' ? `<span class="sub">Ganancia ${money(x.m.gainCents)} · capital ${money(x.m.capitalCents)}</span>` : ''}
+        <span class="mov-chips">${x.m.status === 'Pendiente' ? '<span class="chip chip-warn">Por confirmar</span>' : ''}${syncChip(x.m)}${x.m.account ? `<span class="chip">${x.m.kind === 'Aporte' ? 'Desde' : 'A'} ${esc(x.m.account)}</span>` : ''}</span></span>
+        <span class="mov-amt"><b class="lit ${x.m.kind === 'Aporte' ? 'lit-in' : 'lit-out'}">${x.m.kind === 'Aporte' ? '+' : '−'}${money(x.m.cents)}</b></span></div>`).join('') || '<p class="hint">Todavía no hay movimientos.</p>'}
+  </div></section>
+  <p class="hint">Pasar plata al fondo o sacarla no es gasto ni ingreso: es una transferencia entre tus cuentas (${esc(invAccount() || 'cuenta de inversión')}). La parte de los otros titulares no se suma a tu disponible.</p>
+  </div>`;
+}
+function invHead(back, title, sub) {
+  return `<div class="detail-head"><button class="icon-btn light" type="button" data-page="${back}" aria-label="Volver">${icon('left', 24)}</button>
+    <div class="dh-main"><span class="crop crop-fuel-out">${icon('chart', 22)}</span><div><h1>${esc(title)}</h1><p>${esc(sub)}</p></div></div></div>`;
+}
+
+// Formularios: valor de cuotaparte, aporte, retiro, confirmar cuotapartes
+function invHolders(s) { return [...new Set(['Yo', 'Mamá', ...s.holders.map((h) => h.name)])]; }
+function invDefaults(s) {
+  const d = invDraft, holder = d.holder || 'Yo';
+  const accDefault = holder === 'Yo' ? (liquidAccounts().includes('Banco') ? 'Banco' : liquidAccounts()[0]) : '';
+  return { holder, date: d.date || today(), amount: d.invAmount || '', units: d.invUnits || '', value: d.invValue || '', status: d.status || 'Pendiente', acc: d.acc !== undefined ? d.acc : accDefault };
+}
+function invCalc() {
+  const s = invState(), d = invDefaults(s), out = { ok: false, lines: [] };
+  if (invMode === 'value') { const v = parseDec(d.value); if (v > 0) { out.ok = true; if (s.total != null) { const tu = s.totalUnits; out.lines.push(`Con ese valor el fondo vale ${money(Math.round(tu * v * 100))}.`); } } return out; }
+  if (invMode === 'confirm') {
+    const m = s.movs.find((x) => x.id === invConfirmId); if (!m) return out;
+    const u = parseDec(d.units); if (u > 0) { out.ok = true; out.lines.push(`Valor de cuotaparte que surge: ${fmtV(Math.round(m.cents / 100 / u * 1e6) / 1e6)}. Provisorias eran ${fmtU(m.units)}.`); }
+    return out;
+  }
+  let cents = null; try { cents = d.amount ? parseAmount(d.amount) : null; } catch (e) { out.lines.push(e.message); return out; }
+  if (!s.last) { out.lines.push('Cargá primero el valor de la cuotaparte.'); return out; }
+  if (s.last.date < d.date) out.lines.push(`Ojo: el último valor de cuotaparte es del ${fdate(s.last.date)}.`);
+  if (cents == null) return out;
+  if (invMode === 'aporte') {
+    if (d.status === 'Confirmado') { const u = parseDec(d.units); if (u > 0) { out.ok = true; out.lines.unshift(`${fmtU(u)} cuotapartes a ${fmtV(Math.round(cents / 100 / u * 1e6) / 1e6)} cada una.`); } else out.lines.unshift('Poné las cuotapartes que te asignó Cocos.'); }
+    else { out.ok = true; out.lines.unshift(`${fmtU(provisionalUnits(cents, s.last.value))} cuotapartes provisorias (a ${fmtV(s.last.value)}). Cocos las asigna el día hábil siguiente; después las confirmás.`); }
+  } else {
+    const h = s.holders.find((x) => x.name === d.holder);
+    try {
+      const r = withdrawalSplit(h, cents, s.last.value);
+      out.ok = true; out.split = r;
+      out.lines.unshift(`Se restan ${fmtU(r.units)} cuotapartes.`, `De esos ${money(cents)}: <b>${money(r.gainCents)} son ganancia</b> y <b>${money(r.capitalCents)} capital</b>.`, `A ${esc(d.holder)} le quedan ${money(h.value - cents)}.`);
+      out.lines.push(`Acredita en 24 h hábiles (aprox. el ${fdate(nextBusinessDay(d.date))}).`);
+    } catch (e) { out.lines.unshift(esc(e.message)); }
+  }
+  return out;
+}
+function updateInvCalc() { const el = $('#invCalc'); if (!el) return; const c = invCalc(); el.innerHTML = c.lines.map((l) => `<span>${l}</span>`).join('') || '<span>Completá los datos.</span>'; }
+function invFormPage() {
+  const s = invState(), d = invDefaults(s);
+  const titles = { value: 'Valor de cuotaparte', aporte: 'Aporte al fondo', retiro: 'Retiro del fondo', confirm: 'Confirmar cuotapartes' };
+  const dateField = (label) => field(label, `<div class="input pick-wrap"><span class="pick-shown">${d.date === today() ? 'Hoy · ' : ''}${shortDate(d.date)}</span>${icon('calendar', 20)}<input class="pick-native" type="date" id="invDate" value="${esc(d.date)}" max="${today()}" aria-label="${label}"></div>`);
+  const holderChips = () => field('Titular', `<div class="chips">${invHolders(s).map((n) => `<button type="button" class="opt ${n === d.holder ? 'on' : ''}" data-inv-holder="${esc(n)}">${esc(n)}</button>`).join('')}</div>`);
+  const ia = invAccount(), accs = liquidAccounts();
+  const accField = (label) => field(label, `<select class="input" id="invAcc"><option value="" ${d.acc === '' ? 'selected' : ''}>No pasa por mis cuentas</option>${ia ? accs.map((a) => `<option ${a === d.acc ? 'selected' : ''}>${esc(a)}</option>`).join('') : ''}</select>
+    <span class="hint">${ia ? (invMode === 'aporte' ? `Se registra como transferencia a "${esc(ia)}": baja tu disponible pero no es un gasto.` : `Se registra como transferencia desde "${esc(ia)}": vuelve a tu disponible, no es un ingreso.`) : 'Para que mueva tu disponible, agregá en la planilla (06_APP_CUENTAS) una cuenta de tipo "Inversión", por ejemplo Cocos.'}</span>`);
+  const money_ = (label, id, val) => `<div class="amount-card"><div class="amount-top"><span class="f-label">${label}</span></div><div class="amount-line"><span class="amount-cur">$</span><input class="money" id="${id}" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" placeholder="0" value="${esc(val)}" aria-label="${label}"></div></div>`;
+  const dec = (label, id, val, ph) => field(label, `<input class="input" id="${id}" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" placeholder="${ph}" value="${esc(val)}">`);
+  let body = '';
+  if (invMode === 'value') body = `${dec('Valor de la cuotaparte', 'invValue', d.value, s.last ? formatAmountInput(String(s.last.value).replace('.', ','), 6) : '1.543,25')}${dateField('Fecha del valor')}`;
+  else if (invMode === 'confirm') {
+    const m = s.movs.find((x) => x.id === invConfirmId);
+    body = m ? `<div class="card"><div class="kv"><span class="k">Aporte de ${esc(m.holder)}</span><span class="v">${money(m.cents)}</span></div><div class="kv"><span class="k">Fecha</span><span class="v">${fdate(m.date)}</span></div><div class="kv"><span class="k">Provisorias</span><span class="v">${fmtU(m.units)}</span></div></div>
+      ${dec('Cuotapartes que asignó Cocos', 'invUnits', d.units, fmtU(m.units))}` : '<p class="hint">Ese aporte ya no está pendiente.</p>';
+  } else if (invMode === 'aporte') {
+    body = `${holderChips()}${money_('Monto del aporte', 'invAmount', d.amount)}${dateField('Fecha del aporte')}
+      ${field('Cuotapartes', `<div class="seg">${['Pendiente', 'Confirmado'].map((x) => `<button type="button" class="${x === d.status ? 'on' : ''}" data-inv-status="${x}">${x === 'Pendiente' ? 'Las asigna mañana' : 'Ya las sé'}</button>`).join('')}</div>`)}
+      ${d.status === 'Confirmado' ? dec('Cuotapartes asignadas', 'invUnits', d.units, '799,627') : ''}${accField('¿Sale de una cuenta tuya?')}`;
+  } else {
+    body = `${holderChips()}${money_('Monto a retirar', 'invAmount', d.amount)}${dateField('Fecha del retiro')}${accField('¿Entra a una cuenta tuya?')}`;
+  }
+  return `<div class="page">
+  ${invHead('inv', titles[invMode], s.fund)}
+  <div class="form">${body}
+    <div class="note note-calc" id="invCalc" aria-live="polite"></div>
+    <p class="err" id="invError" role="alert"></p>
+    <div class="btn-col"><button class="btn btn-primary btn-lg btn-block" type="button" id="invSave">${icon('check', 20)} Guardar</button>
+    <button class="btn btn-ghost btn-block" type="button" data-page="inv">Cancelar</button></div>
+  </div></div>`;
+}
+async function invSave() {
+  if (!invCanWrite()) throw Error('Primero hay que actualizar el programa de la planilla (versión 5).');
+  const s = invState(), d = invDefaults(s), fund = s.fund, ia = invAccount();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date) || d.date > today()) throw Error('Revisá la fecha.');
+  if (invMode === 'value') {
+    const v = parseDec(d.value); if (!(v > 0)) throw Error('Poné el valor de la cuotaparte (por ejemplo 1.543,25).');
+    await store.enqueue({ t: 'invValue', rec: { id: store.newUuid(), date: d.date, fund, value: Math.round(v * 1e6) / 1e6, notes: '' } });
+    return 'Valor de cuotaparte guardado. Se recalculó todo.';
+  }
+  if (invMode === 'confirm') {
+    const m = s.movs.find((x) => x.id === invConfirmId); if (!m) throw Error('Ese aporte ya no está pendiente.');
+    const u = parseDec(d.units); if (!(u > 0)) throw Error('Poné las cuotapartes que asignó Cocos.');
+    const ch = { units: Math.round(u * 1e6) / 1e6, status: 'Confirmado', value: Math.round(m.cents / 100 / u * 1e6) / 1e6 };
+    const op = m.opId && store.ops.find((o) => o.id === m.opId && o.t === 'invAdd');
+    if (op && !op.sent) await store.replaceOp(op.id, { rec: { ...op.rec, ...ch } });
+    else await store.enqueue({ t: 'invEdit', key: m.id, rec: ch });
+    return `Listo: ${fmtU(ch.units)} cuotapartes confirmadas.`;
+  }
+  const cents = parseAmount(d.amount);
+  if (!s.last) throw Error('Cargá primero el valor de la cuotaparte.');
+  if (d.acc && !ia) throw Error('Falta una cuenta de tipo "Inversión" en la planilla (06_APP_CUENTAS).');
+  const id = store.newUuid();
+  if (invMode === 'aporte') {
+    let units, value, status = d.status;
+    if (status === 'Confirmado') { units = parseDec(d.units); if (!(units > 0)) throw Error('Poné las cuotapartes que asignó Cocos.'); units = Math.round(units * 1e6) / 1e6; value = Math.round(cents / 100 / units * 1e6) / 1e6; }
+    else { units = provisionalUnits(cents, s.last.value); value = s.last.value; }
+    await store.enqueue({ t: 'invAdd', rec: { id, date: d.date, fund, holder: d.holder, kind: 'Aporte', cents, units, value, status, capitalCents: 0, gainCents: 0, account: d.acc, notes: '' } });
+    if (d.acc) await store.enqueue({ t: 'add', rec: { id: store.newUuid(), type: 'Transferencia propia', date: d.date, account: d.acc, destination: ia, currency: 'ARS', originalCents: cents, cents, exchangeRate: null,
+      category: '', subcategory: '', description: `Aporte a ${fund}`, notes: `Inversión: aporte de ${d.holder}.`, payment: 'Transferencia', frequency: '', priority: 'No aplica', direction: '' } });
+    return status === 'Pendiente' ? 'Aporte guardado. Cuando Cocos asigne las cuotapartes, confirmalas.' : 'Aporte guardado.';
+  }
+  const h = s.holders.find((x) => x.name === d.holder);
+  const r = withdrawalSplit(h, cents, s.last.value);
+  await store.enqueue({ t: 'invAdd', rec: { id, date: d.date, fund, holder: d.holder, kind: 'Retiro', cents, units: r.units, value: s.last.value, status: 'Confirmado', capitalCents: r.capitalCents, gainCents: r.gainCents, account: d.acc, notes: `Acredita aprox. el ${fdate(nextBusinessDay(d.date))}` } });
+  if (d.acc) await store.enqueue({ t: 'add', rec: { id: store.newUuid(), type: 'Transferencia propia', date: d.date, account: ia, destination: d.acc, currency: 'ARS', originalCents: cents, cents, exchangeRate: null,
+    category: '', subcategory: '', description: `Retiro de ${fund}`, notes: `Inversión: retiro de ${d.holder}. Ganancia ${money(r.gainCents)} · capital ${money(r.capitalCents)}.`, payment: 'Transferencia', frequency: '', priority: 'No aplica', direction: '' } });
+  return `Retiro guardado: ${money(r.gainCents)} de ganancia y ${money(r.capitalCents)} de capital.`;
+}
+
 // ---------- Cargar / corregir ----------
 function catList(type) { return book.catalog.categories.filter((c) => c.type === type || c.type === 'Ambos').map((c) => c.name); }
 function defaultPayment(a) { if (mode === 'Ingreso') return a === 'Efectivo' ? 'Efectivo' : 'Transferencia'; return isCredit(book.catalog, a) ? 'Crédito' : a === 'Efectivo' ? 'Efectivo' : a === 'Mercado Pago' ? 'QR' : 'Débito'; }
 function form() {
   const d = draft, cat = book.catalog;
   const transfer = mode === 'Transferencia propia', adjust = mode === 'Ajuste', start = mode === 'Saldo inicial', withCat = !transfer && !adjust && !start;
-  const accounts = cat.accounts.map((a) => a.name);
+  const allAccounts = cat.accounts.map((a) => a.name);
+  // Las cuentas de inversión solo aparecen para transferir (la plata entra y sale del fondo con Inversiones).
+  const accounts = transfer ? allAccounts : allAccounts.filter((a) => !invAccounts(cat).includes(a));
   const fromAccounts = mode === 'Gasto' ? accounts : accounts.filter((a) => !isCredit(cat, a));
   const account = d.account && (fromAccounts.includes(d.account) || editing) ? d.account : fromAccounts[0];
   const cats = catList(mode);
@@ -529,7 +722,12 @@ function openEdit(id) {
 }
 
 // ---------- Ajustes ----------
-function describeOp(o) { const r = o.rec || {}; return `${o.t === 'edit' ? 'Corrección' : r.type || 'Movimiento'}: ${r.description || r.category || ''} · ${money(r.cents || 0)} · ${shortDate(r.date)}`; }
+function describeOp(o) {
+  const r = o.rec || {};
+  if (o.t === 'invValue') return `Inversión: valor de cuotaparte ${r.value} · ${shortDate(r.date)}`;
+  if (o.t === 'invAdd') return `Inversión: ${r.kind} de ${r.holder} · ${money(r.cents || 0)} · ${shortDate(r.date)}`;
+  if (o.t === 'invEdit') return 'Inversión: confirmación de cuotapartes';
+  return `${o.t === 'edit' ? 'Corrección' : r.type || 'Movimiento'}: ${r.description || r.category || ''} · ${money(r.cents || 0)} · ${shortDate(r.date)}`; }
 function settings() {
   const m = store.config.mode, pend = store.ops.filter((o) => !o.failed), fails = store.failed();
   const avisos = (store.snapshot && store.snapshot.avisos) || [];
@@ -546,7 +744,7 @@ function settings() {
   </div>
   ${pend.length || fails.length ? `<section class="sec"><h2 class="sec-title">Sin subir (${pend.length + fails.length})</h2><div class="card">
     ${pend.map((o) => `<div class="op">${icon('cloud', 18)}<span class="grow">${esc(describeOp(o))}</span></div>`).join('')}
-    ${fails.map((o) => `<div class="op failed">${icon('alert', 18)}<span class="grow">${esc(describeOp(o))}<small>${esc(o.error || 'Error')}</small></span><button class="link" type="button" data-detail="${esc(o.t === 'edit' ? o.key : o.rec.id)}">Ver</button></div>`).join('')}
+    ${fails.map((o) => `<div class="op failed">${icon('alert', 18)}<span class="grow">${esc(describeOp(o))}<small>${esc(o.error || 'Error')}</small></span>${/^inv/.test(o.t) ? '' : `<button class="link" type="button" data-detail="${esc(o.t === 'edit' ? o.key : o.rec.id)}">Ver</button>`}</div>`).join('')}
     ${fails.length ? `<button class="btn btn-soft btn-block" id="retry" type="button">${icon('refresh', 20)} Reintentar los que fallaron</button>` : ''}
     <button class="btn btn-ghost btn-sm" id="export" type="button">${icon('download', 18)} Descargar copia de lo pendiente</button></div></section>` : ''}
   <section class="sec"><h2 class="sec-title">Atajos</h2><div class="tiles">
@@ -620,7 +818,8 @@ function renderNow() {
   if (!store.config.mode) { document.body.classList.add('welcome'); $('#view').innerHTML = welcome(); $('#overlay').innerHTML = ''; return; }
   document.body.classList.remove('welcome');
   if ((page === 'card' || page === 'pay' || page === 'advance') && !cardSel) page = 'home';
-  $('#view').innerHTML = page === 'home' ? home() : page === 'form' ? form() : page === 'history' ? history() : page === 'card' ? cardPage() : page === 'pay' ? payPage() : page === 'advance' ? advPage() : settings();
+  if (page === 'invform' && invMode === 'confirm' && !invConfirmId) page = 'inv';
+  $('#view').innerHTML = page === 'home' ? home() : page === 'form' ? form() : page === 'history' ? history() : page === 'card' ? cardPage() : page === 'pay' ? payPage() : page === 'advance' ? advPage() : page === 'inv' ? invPage() : page === 'invform' ? invFormPage() : settings();
   $('#tabbar').querySelectorAll('button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.page === page)));
   placeGlider();
   const r = detailId && book.rows.find((x) => x.id === detailId);
@@ -628,6 +827,7 @@ function renderNow() {
   document.body.classList.toggle('noscroll', !!r);
   if (page === 'form') updateConversion();
   if (page === 'pay') updatePayCalc();
+  if (page === 'invform') updateInvCalc();
 }
 function safeRender() {
   const a = document.activeElement;
@@ -652,6 +852,11 @@ document.addEventListener('click', async (e) => {
   if (b.dataset.paymonth) { capture(); draft.payMonth = b.dataset.paymonth; draft.payMonthManual = '1'; renderNow(); return; }
   if (b.dataset.card) { const [account, month] = b.dataset.card.split('|'); cardSel = { account, month }; fixedOpen = false; navigate('card'); return; }
   if (b.dataset.payOpen !== undefined) { payDraft = {}; navigate('pay'); return; }
+  if (b.dataset.invNew) { invMode = b.dataset.invNew; invDraft = {}; invConfirmId = null; navigate('invform'); return; }
+  if (b.dataset.invConfirm) { invMode = 'confirm'; invDraft = {}; invConfirmId = b.dataset.invConfirm; navigate('invform'); return; }
+  if (b.dataset.invHolder) { invDraft.holder = b.dataset.invHolder; delete invDraft.acc; renderNow(); return; }
+  if (b.dataset.invStatus) { invDraft.status = b.dataset.invStatus; renderNow(); return; }
+  if (b.id === 'invSave') { b.disabled = true; try { const msg = await invSave(); invDraft = {}; page = 'saved'; navigate('inv'); toast(msg, 'ok', 3200); } catch (err) { const el = $('#invError'); if (el) el.textContent = err.message; b.disabled = false; } return; }
   if (b.dataset.advanceOpen !== undefined) { advDraft = {}; navigate('advance'); return; }
   if (b.id === 'advSave') { b.disabled = true; try { await doAdvance(); } catch (err) { const el = $('#advError'); if (el) el.textContent = err.message; b.disabled = false; } return; }
   if (b.dataset.cardAdd !== undefined) { editing = null; mode = 'Gasto'; draft = { account: cardSel.account, payMonth: cardSel.month, payMonthManual: '1' }; navigate('form'); returnTo = 'card'; return; }
@@ -699,7 +904,7 @@ document.addEventListener('submit', async (e) => {
 function formatMoneyField(input) {
   const raw = input.value, st = input.selectionStart ?? raw.length;
   const before = raw.slice(0, st).replace(/[^\d,]/g, '').length;
-  const out = formatAmountInput(raw, input.id === 'exchangeRate' || input.id === 'payRate' ? 6 : 2);
+  const out = formatAmountInput(raw, ['exchangeRate', 'payRate', 'invValue', 'invUnits'].includes(input.id) ? 6 : 2);
   if (out === raw) return;
   input.value = out;
   const pos = caretAfterFormat(out, before);
@@ -707,6 +912,7 @@ function formatMoneyField(input) {
 }
 document.addEventListener('input', (e) => {
   if (['amount', 'exchangeRate'].includes(e.target.id)) { if (!e.isComposing) formatMoneyField(e.target); updateConversion(); }
+  if (['invAmount', 'invValue', 'invUnits'].includes(e.target.id)) { if (!e.isComposing) formatMoneyField(e.target); invDraft[e.target.id] = e.target.value; updateInvCalc(); }
   if (['payAmount', 'payRate'].includes(e.target.id)) { if (!e.isComposing) formatMoneyField(e.target); payDraft[e.target.id] = e.target.value; updatePayCalc(); }
   if (e.target.id === 'q') { filters.q = e.target.value; clearTimeout(window.__qt); window.__qt = setTimeout(() => { const pos = e.target.selectionStart; renderNow(); const q = $('#q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } }, 250); }
 });
@@ -725,6 +931,8 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (id === 'advFrom' || id === 'advDate') { advDraft[id === 'advFrom' ? 'from' : 'date'] = e.target.value || (id === 'advDate' ? today() : ''); renderNow(); return; }
+  if (id === 'invAcc') { invDraft.acc = e.target.value; updateInvCalc(); return; }
+  if (id === 'invDate') { invDraft.date = e.target.value || today(); renderNow(); return; }
   if (id === 'payUsdOwn') { payDraft.payUsdOwn = e.target.checked ? '1' : ''; renderNow(); return; }
   if (id === 'payFrom' || id === 'payDate') { payDraft[id] = e.target.value || (id === 'payDate' ? today() : ''); renderNow(); return; }
   if (id === 'fMonth') { filters.month = e.target.value; showCount = 120; renderNow(); }

@@ -111,7 +111,7 @@ test('la numeración sigue después del último número aunque haya huecos', () 
 
 test('catálogos salen de la planilla (cuentas activas y categorías por tipo)', () => {
   const s = read(mk());
-  assert.deepEqual(s.catalog.accounts.map((a) => a.name), ['Banco', 'Efectivo', 'Mercado Pago', 'Naranja X', 'Mercado Pago crédito', 'USD efectivo', 'Otra']);
+  assert.deepEqual(s.catalog.accounts.map((a) => a.name), ['Banco', 'Efectivo', 'Mercado Pago', 'Naranja X', 'Mercado Pago crédito', 'USD efectivo', 'Otra', 'Cocos']);
   assert.deepEqual([s.catalog.accounts[3].closeDay, s.catalog.accounts[3].dueDay], [27, 10]);
   assert.ok(s.catalog.creditAll.includes('Tarjeta de crédito'), 'la tarjeta desactivada sigue contando como tarjeta');
   assert.equal(s.catalog.categories.find((c) => c.name === 'Tecnología').type, 'Ambos');
@@ -137,7 +137,7 @@ test('saldo inicial: se carga como en la planilla histórica y suma al disponibl
   assert.deepEqual([row[3], row[4], row[5], row[6], row[13], row[14]], ['Saldo inicial', 'Saldo inicial', 'Banco', 'Saldo inicial', 'No aplica', 'Otro']);
   assert.equal(read(m).summary.cash, 13078028);
   assert.equal(write(m, [{ id: 'b', t: 'add', rec: { ...rec, id: uuid(), account: 'Naranja X' } }]).results[0].ok, false);
-  assert.equal(read(m).serverVersion, 4);
+  assert.equal(read(m).serverVersion, 5);
 });
 
 test('tarjeta desactivada: un consumo viejo se puede corregir sin cambiarle la cuenta', () => {

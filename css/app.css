@@ -682,3 +682,9 @@ body.guide { padding-bottom: calc(var(--sab) + 24px); }
   .page:has(> .detail-head:first-child) { padding-top: calc(var(--dh-h, 96px) + 14px); }
 }
 .detail-head .crop { background: rgba(255, 255, 255, .14); color: var(--on-green); }
+
+/* Inversiones */
+.crop-gold { background: var(--gold-l); color: var(--gold-d); }
+.tiles.tiles-3 { grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.tiles.tiles-3 .tile b { font-size: .92rem; line-height: 1.15; }
+.tiles.tiles-3 .tile small { display: none; }

@@ -4,7 +4,7 @@ import { coreHandle, coreIso, F_PERIODO, F_IMPORTE } from './core.js';
 
 export const DEMO_TOKEN = 'demo';
 
-const CUENTAS = [['Banco', 'Dinero disponible', true, 1], ['Efectivo', 'Dinero disponible', true, 2], ['Mercado Pago', 'Dinero disponible', true, 3], ['Tarjeta de crédito', 'Crédito', false, 9], ['USD efectivo', 'Moneda extranjera', true, 6], ['Otra', 'Sin especificar', true, 7], ['Naranja X', 'Crédito', true, 4, 27, 10], ['Mercado Pago crédito', 'Crédito', true, 5, 27, 10]];
+const CUENTAS = [['Banco', 'Dinero disponible', true, 1], ['Efectivo', 'Dinero disponible', true, 2], ['Mercado Pago', 'Dinero disponible', true, 3], ['Tarjeta de crédito', 'Crédito', false, 9], ['USD efectivo', 'Moneda extranjera', true, 6], ['Otra', 'Sin especificar', true, 7], ['Naranja X', 'Crédito', true, 4, 27, 10], ['Mercado Pago crédito', 'Crédito', true, 5, 27, 10], ['Cocos', 'Inversión', true, 8]];
 const CATS = [['Trabajo', 'Ingreso', false, 'No aplica'], ['Alimentación', 'Gasto', true, 'Necesario'], ['Supermercado', 'Gasto', true, 'Necesario'], ['Almacen', 'Gasto', false, 'Necesario'], ['Kiosco', 'Gasto', false, 'Discrecional'], ['Salidas / ocio', 'Gasto', true, 'Discrecional'], ['Transporte', 'Gasto', false, 'Necesario'], ['Combustible', 'Gasto', true, 'Necesario'], ['Auto / moto', 'Gasto', false, 'Necesario'], ['Hogar', 'Gasto', false, 'Necesario'], ['Servicios', 'Gasto', false, 'Necesario'], ['Impuestos', 'Gasto', false, 'Necesario'], ['Salud', 'Gasto', false, 'Necesario'], ['Ropa', 'Gasto', false, 'Discrecional'], ['Tecnología', 'Ambos', false, 'Discrecional'], ['Suscripciones', 'Gasto', false, 'Discrecional'], ['Educación', 'Gasto', false, 'Necesario'], ['Regalos', 'Gasto', false, 'Discrecional'], ['Viajes', 'Gasto', false, 'Discrecional'], ['Compras personales', 'Gasto', false, 'Discrecional'], ['Cuotas / financiación', 'Gasto', false, 'Necesario'], ['Mascotas / animales', 'Gasto', false, 'Necesario'], ['Gastos bancarios', 'Gasto', false, 'Necesario'], ['Alquiler de cochera', 'Gasto', false, 'Necesario'], ['Otros gastos', 'Gasto', false, 'No aplica'], ['Otros ingresos', 'Ingreso', false, 'No aplica']]
   .map((r, i) => [...r, i + 1, true]);
 const PAGOS = ['Débito', 'Crédito', 'Transferencia', 'Efectivo', 'QR', 'Débito automático', 'Otro'];
@@ -42,7 +42,17 @@ export function demoSeed(now = new Date()) {
   m[m.length - 1][1] = next; m[m.length - 1][17] = 'MC-00000000-0000-4000-8000-0000000000a5';
   add(3, 'Gasto', 'Salidas / ocio', 'Bar', 'Salida con amigos (ejemplo)', 'Mercado Pago', 18000, 'Variable', 'Discrecional', 'QR');
   add(1, 'Gasto', 'Mascotas / animales', 'Alimento', 'Alimento gato (ejemplo)', 'Banco', 8800, 'Variable', 'Necesario', 'Débito');
-  return { mov: m, aju: [], props: {} };
+  // Inversiones (ejemplo): fondo compartido con otra persona. Lo tuyo entra desde el Banco como transferencia a "Cocos".
+  add(1, 'Transferencia propia', '', '', 'Aporte a Cocos Pesos Plus (ejemplo)', 'Banco', 300000, '', 'No aplica', 'Transferencia', { dest: 'Cocos' });
+  m[m.length - 1][17] = 'MC-00000000-0000-4000-8000-0000000000b3';
+  const inv = {
+    mov: [
+      ['INV-001', daysAgo(30, now), 'Cocos Pesos Plus', 'Mamá', 'Aporte', 600000, 1500, 400, 'Confirmado', '', '', '', 'Ejemplo', 'MC-00000000-0000-4000-8000-0000000000b1'],
+      ['INV-002', daysAgo(1, now), 'Cocos Pesos Plus', 'Yo', 'Aporte', 300000, 1543.25, 194.394, 'Pendiente', '', '', 'Banco', 'Ejemplo', 'MC-00000000-0000-4000-8000-0000000000b2'],
+    ],
+    val: [[daysAgo(30, now), 'Cocos Pesos Plus', 1500, '', 'MC-00000000-0000-4000-8000-0000000000c1'], [daysAgo(1, now), 'Cocos Pesos Plus', 1543.25, '', 'MC-00000000-0000-4000-8000-0000000000c2']],
+  };
+  return { mov: m, aju: [], props: {}, inv };
 }
 
 function evalMov(r) {
@@ -56,6 +66,8 @@ function evalMov(r) {
 
 export function createMock(state, { now = () => new Date() } = {}) {
   state.mov = state.mov.map(evalMov);
+  if (!state.inv) state.inv = { mov: [], val: [] };
+  const isoAt = (row, j) => { const r = row.slice(); if (typeof r[j] === 'number') r[j] = coreIso(r[j]); return r; };
   const db = {
     mov: () => state.mov,
     aju: () => state.aju,
@@ -68,7 +80,10 @@ export function createMock(state, { now = () => new Date() } = {}) {
       const cash = sum(M, (r) => r[3] === 'Saldo inicial') + sum(M, (r) => r[3] === 'Ingreso') - sum(M, (r) => r[3] === 'Gasto') - sum(M, (r) => r[3] === 'Ahorro / inversión')
         + ajSum('Sobrante') - ajSum('Faltante')
         + sum(M, (r) => r[3] === 'Gasto' && isApp(r) && r[14] === 'Crédito')
-        - sum(M, (r) => r[3] === 'Transferencia propia' && isApp(r) && CUENTAS.some((c) => c[0] === r[16] && c[1] === 'Crédito'));
+        - sum(M, (r) => r[3] === 'Transferencia propia' && isApp(r) && CUENTAS.some((c) => c[0] === r[16] && c[1] === 'Crédito'))
+        // Inversiones: lo que va al fondo sale del disponible; lo que vuelve, entra (no es gasto ni ingreso).
+        - sum(M, (r) => r[3] === 'Transferencia propia' && isApp(r) && CUENTAS.some((c) => c[0] === r[16] && c[1] === 'Inversión'))
+        + sum(M, (r) => r[3] === 'Transferencia propia' && isApp(r) && CUENTAS.some((c) => c[0] === r[7] && c[1] === 'Inversión'));
       const income = sum(M, (r) => r[3] === 'Ingreso' && String(r[1]).startsWith(month));
       const expense = sum(M, (r) => r[3] === 'Gasto' && String(r[1]).startsWith(month));
       const adj = ajSum('Sobrante', true) - ajSum('Faltante', true);
@@ -84,6 +99,10 @@ export function createMock(state, { now = () => new Date() } = {}) {
       if (i == null) state.mov.push(r); else state.mov[i] = r;
     },
     writeAju: (i, row) => { const r = row.slice(); r[1] = coreIso(r[1]); if (i == null) state.aju.push(r); else state.aju[i] = r; },
+    invMov: () => state.inv.mov,
+    invVal: () => state.inv.val,
+    writeInvMov: (i, row) => { const r = isoAt(row, 1); if (i == null) state.inv.mov.push(r); else state.inv.mov[i] = r; },
+    writeInvVal: (i, row) => { const r = isoAt(row, 0); if (i == null) state.inv.val.push(r); else state.inv.val[i] = r; },
     getProp: (k) => state.props[k] ?? null,
     setProp: (k, v) => { state.props[k] = v; },
   };

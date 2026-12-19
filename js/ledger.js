@@ -68,7 +68,8 @@ export function convertAmount(raw, currency = 'ARS', rateRaw = '') {
 // - una transferencia propia hacia la tarjeta (el pago del resumen) baja el disponible sin sumar gasto.
 export const CARD = 'Tarjeta de crédito';
 // credit: nombres de las cuentas que son tarjeta (por defecto, la de siempre).
-export function totals(rows, month, credit = [CARD]) {
+// inv: cuentas de inversión (lo que va al fondo sale del disponible; lo que vuelve, entra).
+export function totals(rows, month, credit = [CARD], inv = []) {
   return rows.reduce((t, r) => {
     const inMonth = String(r.date || '').startsWith(month);
     if (r.type === 'Gasto') {
@@ -84,6 +85,9 @@ export function totals(rows, month, credit = [CARD]) {
       const n = r.direction === 'Faltante' ? -r.cents : r.cents; t.cash += n; if (inMonth) t.adjustments += n;
     } else if (r.type === 'Transferencia propia' && credit.includes(r.destination)) {
       t.cash -= r.cents; t.credit -= r.cents;
+    } else if (r.type === 'Transferencia propia') {
+      if (inv.includes(r.destination) && !inv.includes(r.account)) t.cash -= r.cents;
+      else if (inv.includes(r.account) && !inv.includes(r.destination)) t.cash += r.cents;
     }
     return t;
   }, { income: 0, expense: 0, adjustments: 0, cash: 0, credit: 0 });

@@ -44,7 +44,7 @@ async function call(body, timeoutMs = 25000, override = null) {
   return json;
 }
 
-const wireOp = (o) => (o.t === 'add' ? { id: o.id, t: 'add', rec: o.rec } : { id: o.id, t: 'edit', key: o.key, prev: o.prev, rec: o.rec });
+const wireOp = (o) => (o.t === 'add' || o.t === 'invAdd' || o.t === 'invValue' ? { id: o.id, t: o.t, rec: o.rec } : { id: o.id, t: o.t, key: o.key, prev: o.prev, rec: o.rec });
 
 export const api = {
   ping: (override) => call({ action: 'ping' }, 15000, override),

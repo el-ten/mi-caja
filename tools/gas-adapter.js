@@ -6,6 +6,12 @@
 // planilla modelo usan su propio programa desde Extensiones → Apps Script y no necesitan esto.
 var MC_PLANILLA = '1QIixkftqfa8VzWSS3EiCBYFAnO_cSU1UcbyhQLHtaLM';
 var MC_HOJAS = { mov: '01_MOVIMIENTOS', conf: '03_CONFIGURACION', aju: '04_APP_AJUSTES', ini: '05_APP_INICIO', cue: '06_APP_CUENTAS', cat: '07_APP_CATEGORIAS' };
+// Inversiones: hojas opcionales; si no están, se crean solas la primera vez que se guarda algo.
+var MC_INV = {
+  invMov: { nombre: '09_INV_MOVIMIENTOS', cols: 14, fecha: 1, enc: ['ID', 'Fecha', 'Fondo', 'Titular', 'Tipo', 'Monto', 'Valor cuotaparte', 'Cuotapartes', 'Estado', 'Capital del retiro', 'Ganancia del retiro', 'Cuenta Mi Caja', 'Observaciones', 'ID interno'],
+    formatos: { 2: 'dd/MM/yyyy', 6: '"$ " #,##0.00', 7: '"$ " #,##0.000000', 8: '#,##0.000000', 10: '"$ " #,##0.00', 11: '"$ " #,##0.00' } },
+  invVal: { nombre: '10_INV_VALORES', cols: 5, fecha: 0, enc: ['Fecha', 'Fondo', 'Valor cuotaparte', 'Observaciones', 'ID interno'], formatos: { 1: 'dd/MM/yyyy', 3: '"$ " #,##0.000000' } },
+};
 
 function mcJson(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
@@ -65,11 +71,26 @@ function mcDb(sheetHint) {
   }
   var tz = ss.getSpreadsheetTimeZone();
   var cache = {};
-  function hoja(k) { var h = ss.getSheetByName(MC_HOJAS[k]); if (!h) throw new Error('No encuentro la hoja ' + MC_HOJAS[k]); return h; }
+  function hoja(k) {
+    var inv = MC_INV[k], h = ss.getSheetByName(inv ? inv.nombre : MC_HOJAS[k]);
+    if (!h && inv) return null;
+    if (!h) throw new Error('No encuentro la hoja ' + MC_HOJAS[k]);
+    return h;
+  }
+  function hojaInv(k) {
+    var h = hoja(k); if (h) return h;
+    var inv = MC_INV[k];
+    h = ss.insertSheet(inv.nombre);
+    h.getRange(1, 1, 1, inv.cols).setValues([inv.enc]).setFontWeight('bold');
+    h.setFrozenRows(1);
+    return h;
+  }
   function limpiar(v) { return Object.prototype.toString.call(v) === '[object Date]' ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; }
   function filas(k, cols) {
     if (cache[k]) return cache[k];
-    var h = hoja(k), last = h.getLastRow();
+    var h = hoja(k);
+    if (!h) { cache[k] = []; return cache[k]; }
+    var last = h.getLastRow();
     var data = last >= 2 ? h.getRange(2, 1, last - 1, cols).getValues() : [];
     // se cortan las filas vacías del final (pueden tener formato o desplegables, pero no datos)
     var n = data.length; while (n > 0 && String(data[n - 1][0]).trim() === '') n--;
@@ -77,14 +98,15 @@ function mcDb(sheetHint) {
     return cache[k];
   }
   function escribir(k, cols, formatos, index, fila) {
-    var h = hoja(k), lista = filas(k, cols);
+    var lista = filas(k, cols), h = MC_INV[k] ? hojaInv(k) : hoja(k);
     var i = index == null ? lista.length : index;
     var rowNum = i + 2;
     if (rowNum > h.getMaxRows()) h.insertRowsAfter(h.getMaxRows(), rowNum - h.getMaxRows());
     var rango = h.getRange(rowNum, 1, 1, cols);
     rango.setValues([fila]);
     for (var c in formatos) h.getRange(rowNum, Number(c)).setNumberFormat(formatos[c]);
-    var guardada = fila.map(function (v, j) { return j === 1 && typeof v === 'number' ? coreIso(v) : v; });
+    var col = MC_INV[k] ? MC_INV[k].fecha : 1; // columna de la fecha
+    var guardada = fila.map(function (v, j) { return j === col && typeof v === 'number' ? coreIso(v) : v; });
     if (index == null) lista.push(guardada); else lista[index] = guardada;
   }
   return {
@@ -108,6 +130,10 @@ function mcDb(sheetHint) {
     },
     writeMov: function (index, fila) { escribir('mov', 18, { 2: 'dd/MM/yyyy', 3: 'mmmm yyyy', 10: '#,##0.00', 11: '"$ " #,##0.00', 12: '"$ " #,##0.00' }, index, fila); },
     writeAju: function (index, fila) { escribir('aju', 7, { 2: 'dd/MM/yyyy', 5: '"$ " #,##0.00' }, index, fila); },
+    invMov: function () { return filas('invMov', 14); },
+    invVal: function () { return filas('invVal', 5); },
+    writeInvMov: function (index, fila) { escribir('invMov', 14, MC_INV.invMov.formatos, index, fila); },
+    writeInvVal: function (index, fila) { escribir('invVal', 5, MC_INV.invVal.formatos, index, fila); },
     getProp: function (k) { return PropertiesService.getScriptProperties().getProperty('MC_' + k); },
     setProp: function (k, v) { PropertiesService.getScriptProperties().setProperty('MC_' + k, v); },
   };

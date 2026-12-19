@@ -13,11 +13,13 @@
 //   subcats(): lista de subcategorías (validación de 01_MOVIMIENTOS!F)
 //   writeMov(index|null, fila), writeAju(index|null, fila): null = fila nueva al final de los datos
 //   getProp(k), setProp(k, v): memoria chica del servidor (para no duplicar ajustes)
+//   invMov(), invVal(): filas de 09_INV_MOVIMIENTOS (A:N) y 10_INV_VALORES (A:E); [] si la hoja todavía no existe
+//   writeInvMov(index|null, fila), writeInvVal(index|null, fila): crean la hoja si falta
 // }
 
 const MC_TYPES = ['Gasto', 'Ingreso', 'Transferencia propia', 'Ajuste', 'Saldo inicial'];
 // Versión del programa de la planilla. Subirla cuando cambie algo que la app necesite: la app avisa si la planilla tiene una anterior.
-const SERVER_VERSION = 4;
+const SERVER_VERSION = 5;
 const EDITABLE = MC_TYPES;
 const CARD_NAME = 'Tarjeta de crédito';
 const SERIE = 'PER-2609';
@@ -117,10 +119,107 @@ function coreRead(db) {
   if (ini && [ini[2], ini[3], ini[4]].every((v) => Number.isFinite(coreNum(v)))) {
     summary = { month: coreIso(ini[1]).slice(0, 7), cash: coreCents(ini[2]), income: coreCents(ini[3]), expense: coreCents(ini[4]), adjustments: coreCents(ini[5]) || 0, result: coreCents(ini[6]) || 0 };
   } else avisos.push('No se pudo leer el resumen de 05_APP_INICIO (fila INICIO).');
-  return { ok: true, rows, summary, catalog: coreCatalog(db), avisos, serverVersion: SERVER_VERSION, serverTime: new Date().toISOString() };
+  const inv = coreInvRead(db, avisos);
+  return { ok: true, rows, summary, catalog: coreCatalog(db), inv, avisos, serverVersion: SERVER_VERSION, serverTime: new Date().toISOString() };
 }
 // uuid -> id visible guardado por el servidor, invertido (id visible -> uuid)
 function coreAjuUuidsById(db) { const m = coreAjuUuids(db), out = {}; for (const k in m) out[m[k]] = k; return out; }
+
+// ---------- inversiones (fondos con cuotapartes) ----------
+// 09_INV_MOVIMIENTOS: ID · Fecha · Fondo · Titular · Tipo (Aporte/Retiro) · Monto · Valor cuotaparte · Cuotapartes · Estado
+//                     · Capital del retiro · Ganancia del retiro · Cuenta Mi Caja · Observaciones · ID interno
+// 10_INV_VALORES:     Fecha · Fondo · Valor cuotaparte · Observaciones · ID interno
+const INV_KINDS = ['Aporte', 'Retiro'], INV_STATES = ['Confirmado', 'Pendiente'], SERIE_INV = 'INV';
+const coreRound6 = (n) => Math.round(n * 1e6) / 1e6;
+function coreInvRecord(r, i) {
+  return {
+    id: coreText(r[13]) || coreText(r[0]), displayId: coreText(r[0]), date: coreIso(r[1]), fund: coreText(r[2]), holder: coreText(r[3]), kind: coreText(r[4]),
+    cents: coreCents(r[5]), value: coreNum(r[6]), units: coreNum(r[7]), status: coreText(r[8]) || 'Confirmado',
+    capitalCents: coreCents(r[9]) || 0, gainCents: coreCents(r[10]) || 0, account: coreText(r[11]), notes: coreText(r[12]), row: i + 2,
+  };
+}
+function coreValRecord(r, i) { return { id: coreText(r[4]) || `VAL-${i + 2}`, date: coreIso(r[0]), fund: coreText(r[1]), value: coreNum(r[2]), notes: coreText(r[3]), row: i + 2 }; }
+function coreInvRead(db, avisos) {
+  const movs = [], values = [];
+  (db.invMov ? db.invMov() : []).forEach((r, i) => {
+    if (!coreText(r[0])) return;
+    const m = coreInvRecord(r, i);
+    if (!m.date || !Number.isFinite(m.cents) || !Number.isFinite(m.units)) { avisos.push(`Fila ${i + 2} de 09_INV_MOVIMIENTOS: fecha, monto o cuotapartes ilegibles; no se muestra.`); return; }
+    movs.push(m);
+  });
+  (db.invVal ? db.invVal() : []).forEach((r, i) => {
+    if (!coreText(r[0]) && !coreText(r[2])) return;
+    const v = coreValRecord(r, i);
+    if (!v.date || !(v.value > 0)) { avisos.push(`Fila ${i + 2} de 10_INV_VALORES: fecha o valor ilegible; no se muestra.`); return; }
+    values.push(v);
+  });
+  return { movs, values };
+}
+function coreInvNormalize(rec) {
+  const fail = (m) => { throw new Error(m); };
+  if (!rec || typeof rec !== 'object') fail('Registro vacío.');
+  if (!UUID_RE.test(rec.id || '')) fail('ID interno inválido.');
+  if (!coreValidDate(rec.date)) fail('Fecha inválida.');
+  const t = (k, max, req) => { const v = coreText(rec[k]); if (v.length > max) fail(`Texto demasiado largo en ${k}.`); if (req && !v) fail(`Falta ${req}.`); return v; };
+  const fund = t('fund', 80, 'el fondo'), holder = t('holder', 40, 'el titular');
+  if (!INV_KINDS.includes(rec.kind)) fail('Tipo de movimiento de inversión inválido.');
+  if (!Number.isSafeInteger(rec.cents) || rec.cents <= 0 || rec.cents > 100000000000) fail('Monto inválido.');
+  const units = Number(rec.units), value = Number(rec.value);
+  if (!(units > 0) || units > 1e9) fail('Cuotapartes inválidas.');
+  if (!(value > 0) || value > 1e9) fail('Valor de cuotaparte inválido.');
+  const status = rec.status || 'Confirmado';
+  if (!INV_STATES.includes(status)) fail('Estado inválido.');
+  let capitalCents = 0, gainCents = 0;
+  if (rec.kind === 'Retiro') {
+    capitalCents = Number(rec.capitalCents); gainCents = Number(rec.gainCents);
+    if (!Number.isSafeInteger(capitalCents) || !Number.isSafeInteger(gainCents) || capitalCents + gainCents !== rec.cents) fail('Ganancia y capital del retiro no suman el monto.');
+  }
+  return { id: rec.id, date: rec.date, fund, holder, kind: rec.kind, cents: rec.cents, value: coreRound6(value), units: coreRound6(units), status, capitalCents, gainCents, account: t('account', 60), notes: t('notes', 500) };
+}
+function coreValNormalize(rec) {
+  if (!rec || !UUID_RE.test(rec.id || '')) throw new Error('ID interno inválido.');
+  if (!coreValidDate(rec.date)) throw new Error('Fecha inválida.');
+  const fund = coreText(rec.fund), value = Number(rec.value);
+  if (!fund || fund.length > 80) throw new Error('Falta el fondo.');
+  if (!(value > 0) || value > 1e9) throw new Error('Valor de cuotaparte inválido.');
+  const notes = coreText(rec.notes); if (notes.length > 500) throw new Error('Observación demasiado larga.');
+  return { id: rec.id, date: rec.date, fund, value: coreRound6(value), notes };
+}
+function coreInvRow(m, displayId) {
+  return [displayId, coreSerial(m.date), m.fund, m.holder, m.kind, m.cents / 100, m.value, m.units, m.status,
+    m.kind === 'Retiro' ? m.capitalCents / 100 : '', m.kind === 'Retiro' ? m.gainCents / 100 : '', m.account, m.notes, m.id];
+}
+const coreInvFp = (m) => JSON.stringify([m.date, m.fund, m.holder, m.kind, m.cents, coreRound6(m.value), coreRound6(m.units), m.status, m.capitalCents, m.gainCents, m.account, m.notes]);
+function coreInvAdd(db, op) {
+  const m = coreInvNormalize(op.rec), list = db.invMov();
+  const i = list.findIndex((r) => coreText(r[13]) === m.id);
+  if (i >= 0) {
+    const cur = coreInvRecord(list[i], i);
+    if (coreInvFp(cur) !== coreInvFp(m)) db.writeInvMov(i, coreInvRow(m, cur.displayId));
+    return { id: op.id, ok: true, assigned: cur.displayId, repeated: true };
+  }
+  const displayId = coreNextId(list, SERIE_INV);
+  db.writeInvMov(null, coreInvRow(m, displayId));
+  return { id: op.id, ok: true, assigned: displayId };
+}
+// Corrección (por ejemplo, confirmar las cuotapartes reales de un aporte pendiente).
+function coreInvEdit(db, op) {
+  const key = coreText(op.key), list = db.invMov();
+  const i = list.findIndex((r) => coreText(r[13]) === key || coreText(r[0]) === key);
+  if (i < 0) throw new Error('Ese movimiento de inversión ya no está en la planilla.');
+  const cur = coreInvRecord(list[i], i);
+  const m = coreInvNormalize({ ...cur, ...op.rec, id: UUID_RE.test(cur.id) ? cur.id : (op.rec && op.rec.id) });
+  if (coreInvFp(cur) !== coreInvFp(m)) db.writeInvMov(i, coreInvRow(m, cur.displayId));
+  return { id: op.id, ok: true, assigned: cur.displayId };
+}
+function coreInvValue(db, op) {
+  const v = coreValNormalize(op.rec), list = db.invVal();
+  const i = list.findIndex((r) => coreText(r[4]) === v.id);
+  const row = [coreSerial(v.date), v.fund, v.value, v.notes, v.id];
+  if (i >= 0) { db.writeInvVal(i, row); return { id: op.id, ok: true, repeated: true }; }
+  db.writeInvVal(null, row);
+  return { id: op.id, ok: true };
+}
 
 // ---------- validación ----------
 function coreNormalize(rec, cat, opts) {
@@ -205,6 +304,9 @@ function coreWrite(db, ops) {
     try {
       if (op.t === 'add') results.push(coreAdd(db, cat, op));
       else if (op.t === 'edit') results.push(coreEdit(db, cat, op));
+      else if (op.t === 'invAdd') results.push(coreInvAdd(db, op));
+      else if (op.t === 'invEdit') results.push(coreInvEdit(db, op));
+      else if (op.t === 'invValue') results.push(coreInvValue(db, op));
       else throw new Error('Operación desconocida.');
     } catch (e) { results.push({ id: op.id, ok: false, error: String((e && e.message) || e) }); }
   }
@@ -280,5 +382,5 @@ function coreHandle(db, body, token) {
 }
 
 /* EXPORTS:BEGIN */
-export { SERVER_VERSION, coreHandle, coreRead, coreWrite, coreNormalize, coreCatalog, coreFingerprint, coreSerial, coreIso, coreMovRow, coreNextId, F_PERIODO, F_IMPORTE, SERIE, SERIE_AJU, CARD_NAME };
+export { SERVER_VERSION, coreInvNormalize, coreHandle, coreRead, coreWrite, coreNormalize, coreCatalog, coreFingerprint, coreSerial, coreIso, coreMovRow, coreNextId, F_PERIODO, F_IMPORTE, SERIE, SERIE_AJU, CARD_NAME };
 /* EXPORTS:END */

@@ -9,12 +9,13 @@ function fakeSheet(rows, maxRows = 1000) {
   const lastRow = () => { for (let i = data.length - 1; i >= 0; i--) if ((data[i] || []).some((v) => v !== '' && v != null)) return i + 1; return 0; };
   const range = (r, c, nr = 1, nc = 1) => ({
     getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => { const v = (data[r - 1 + i] || [])[c - 1 + j]; return v == null ? '' : v; })),
-    setValues: (vals) => vals.forEach((row, i) => row.forEach((v, j) => { data[r - 1 + i] = data[r - 1 + i] || []; data[r - 1 + i][c - 1 + j] = v; })),
+    setValues(vals) { vals.forEach((row, i) => row.forEach((v, j) => { data[r - 1 + i] = data[r - 1 + i] || []; data[r - 1 + i][c - 1 + j] = v; })); return this; },
     setNumberFormat: () => {},
+    setFontWeight() { return this; },
     getDataValidation: () => ({ getCriteriaValues: () => [['Panaderia', 'Spotify']] }),
   });
   return {
-    data, getLastRow: lastRow, getMaxRows: () => maxRows, insertRowsAfter: (_, n) => { maxRows += n; },
+    data, getLastRow: lastRow, setFrozenRows: () => {}, getMaxRows: () => maxRows, insertRowsAfter: (_, n) => { maxRows += n; },
     getRange: (a, b, c, d) => {
       if (typeof a === 'string') { const m = /^([A-Z])(\d+)(?::([A-Z])(\d+))?$/.exec(a); const col = m[1].charCodeAt(0) - 64; const r1 = +m[2]; const r2 = m[4] ? +m[4] : r1; return range(r1, col, r2 - r1 + 1, 1); }
       return range(a, b, c, d);
@@ -25,7 +26,7 @@ function load(sheets) {
   const props = {};
   const ctx = {
     console: { log: () => {} },
-    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSpreadsheetTimeZone: () => 'America/Argentina/Buenos_Aires', getSheetByName: (n) => sheets[n] || null }), flush: () => {} },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSpreadsheetTimeZone: () => 'America/Argentina/Buenos_Aires', getSheetByName: (n) => sheets[n] || null, insertSheet: (n) => { sheets[n] = fakeSheet([]); return sheets[n]; } }), flush: () => {} },
     Utilities: { formatDate: (d) => new Date(d.getTime() - 3 * 3600e3).toISOString().slice(0, 10), getUuid: () => '0123456789abcdef0123456789abcdef' },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = v; }, deleteProperty: (k) => { delete props[k]; } }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
@@ -106,4 +107,20 @@ test('Apps Script como proyecto aparte: usa la planilla que manda la app', () =>
   const mal = post({ action: 'ping', sheet: 'https://docs.google.com/spreadsheets/d/OTRAplanillaQUEnoEXISTE123/edit' });
   assert.equal(mal.ok, false); assert.match(mal.error, /No pude abrir tu planilla/);
   assert.equal(opened[0], '19ZOX4Stajva1b-xgjk602fRN2cTslxJ-RVenh7FOqdo');
+});
+
+test('Apps Script: inversiones — sin hojas devuelve vacío y al guardar crea las hojas', () => {
+  const sheets = book(); const { post } = load(sheets);
+  let r = post({ action: 'read' });
+  assert.deepEqual(r.inv, { movs: [], values: [] });
+  r = post({ action: 'write', ops: [
+    { id: 'v', t: 'invValue', rec: { id: 'MC-22222222-2222-4222-8222-222222222222', date: '2026-12-19', fund: 'Cocos Pesos Plus', value: 1543.25 } },
+    { id: 'a', t: 'invAdd', rec: { id: 'MC-11111111-1111-4111-8111-111111111111', date: '2026-12-19', fund: 'Cocos Pesos Plus', holder: 'Mamá', kind: 'Aporte', cents: 123402414, units: 799.627, value: 1543.25, status: 'Confirmado' } },
+  ] });
+  assert.deepEqual(r.results.map((x) => x.ok), [true, true], JSON.stringify(r.results));
+  assert.ok(sheets['09_INV_MOVIMIENTOS'] && sheets['10_INV_VALORES']);
+  assert.equal(sheets['09_INV_MOVIMIENTOS'].data[0][0], 'ID');
+  assert.deepEqual(sheets['09_INV_MOVIMIENTOS'].data[1].slice(0, 9), ['INV-001', 46375, 'Cocos Pesos Plus', 'Mamá', 'Aporte', 1234024.14, 1543.25, 799.627, 'Confirmado']);
+  r = post({ action: 'read' });
+  assert.equal(r.inv.movs[0].units, 799.627); assert.equal(r.inv.values[0].date, '2026-12-19');
 });
