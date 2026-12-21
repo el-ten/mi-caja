@@ -688,3 +688,9 @@ body.guide { padding-bottom: calc(var(--sab) + 24px); }
 .tiles.tiles-3 { grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .tiles.tiles-3 .tile b { font-size: .92rem; line-height: 1.15; }
 .tiles.tiles-3 .tile small { display: none; }
+/* Inversiones: encabezado de cada titular (nombre a la izquierda, participación a la derecha) */
+.inv-hold-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.inv-hold-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.inv-hold-name b { font-size: 1.08rem; }
+.inv-hold-name small { color: var(--ink-3, var(--ink-2)); font-size: .8rem; font-weight: 500; }
+.inv-hold-head .chip { flex-shrink: 0; }

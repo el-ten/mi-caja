@@ -432,7 +432,7 @@ function invPage() {
   </div>
   ${s.pending.map((m) => `<div class="note note-warn">${icon('clock', 20)}<span class="grow">Aporte de <b>${esc(m.holder)}</b> por confirmar: ${money(m.cents)} · ${fmtU(m.units)} cuotapartes provisorias.</span>${can ? `<button class="btn btn-soft btn-sm" type="button" data-inv-confirm="${esc(m.id)}">Confirmar</button>` : ''}</div>`).join('')}
   ${s.holders.map((h) => `<div class="card">
-    <div class="row-flex"><b class="grow">${esc(h.name)}${h.name === 'Yo' ? '' : ' <small class="muted">(no suma a tu disponible)</small>'}</b><span class="chip chip-info">${(h.share * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })} %</span></div>
+    <div class="inv-hold-head"><div class="inv-hold-name"><b>${esc(h.name)}</b>${h.name === 'Yo' ? '' : '<small>No suma a tu disponible</small>'}</div><span class="chip chip-info">${(h.share * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })} % del fondo</span></div>
     <div class="kv"><span class="k">Puso (neto)</span><span class="v">${money(h.net)}</span></div>
     <div class="kv"><span class="k">Cuotapartes</span><span class="v">${fmtU(h.units)}</span></div>
     <div class="kv"><span class="k">Vale hoy${tag}</span><span class="v strong">${h.value != null ? money(h.value) : '—'}</span></div>
