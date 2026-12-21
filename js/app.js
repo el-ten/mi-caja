@@ -371,7 +371,10 @@ async function doPay() {
 
 // ---------- Inversiones (fondo con cuotapartes) ----------
 let invMode = 'aporte', invDraft = {}, invConfirmId = null;
-const fmtU = (n) => (n == null ? '—' : Number(n).toLocaleString('es-AR', { minimumFractionDigits: 3, maximumFractionDigits: 6 }));
+const fmtU = (n) => (n == null ? '—' : Number(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 6 }));
+// Cocos muestra el precio por cuotaparte (1,543255); en otros lados aparece cada 1.000 cuotapartes (1.543,25).
+// Si lo que se escribe está ~1.000 veces corrido respecto de lo que ya hay cargado, se pasa a la escala del fondo.
+function toFundScale(n, ref) { if (!(n > 0) || !(ref > 0)) return n; const r = n / ref; return r > 300 ? n / 1000 : r < 1 / 300 ? n * 1000 : n; }
 const fmtV = (v) => `$ ${Number(v).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
 const fmtPct = (p) => (p == null ? '' : `${Math.abs(p) < 0.00005 ? '' : p > 0 ? '+' : '−'}${Math.abs(p * 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`);
 const signed = (c) => (c == null ? '—' : `${c >= 0 ? '+' : '−'}${money(Math.abs(c))}`);
@@ -462,10 +465,14 @@ function invDefaults(s) {
 }
 function invCalc() {
   const s = invState(), d = invDefaults(s), out = { ok: false, lines: [] };
-  if (invMode === 'value') { const v = parseDec(d.value); if (v > 0) { out.ok = true; if (s.total != null) { const tu = s.totalUnits; out.lines.push(`Con ese valor el fondo vale ${money(Math.round(tu * v * 100))}.`); } } return out; }
+  if (invMode === 'value') {
+    const raw = parseDec(d.value), v = s.last ? toFundScale(raw, s.last.value) : raw;
+    if (v > 0) { out.ok = true; if (v !== raw) out.lines.push(`Lo tomo como ${fmtV(v)} por cuotaparte (estaba cada 1.000).`); if (s.total != null) out.lines.push(`Con ese valor el fondo vale ${money(Math.round(s.totalUnits * v * 100))}.`); }
+    return out;
+  }
   if (invMode === 'confirm') {
     const m = s.movs.find((x) => x.id === invConfirmId); if (!m) return out;
-    const u = parseDec(d.units); if (u > 0) { out.ok = true; out.lines.push(`Valor de cuotaparte que surge: ${fmtV(Math.round(m.cents / 100 / u * 1e6) / 1e6)}. Provisorias eran ${fmtU(m.units)}.`); }
+    const u = toFundScale(parseDec(d.units), m.units); if (u > 0) { out.ok = true; out.lines.push(`${fmtU(u)} cuotapartes. Precio que surge: ${fmtV(Math.round(m.cents / 100 / u * 1e6) / 1e6)}. Las provisorias eran ${fmtU(m.units)}.`); }
     return out;
   }
   let cents = null; try { cents = d.amount ? parseAmount(d.amount) : null; } catch (e) { out.lines.push(e.message); return out; }
@@ -498,7 +505,7 @@ function invFormPage() {
   const money_ = (label, id, val) => `<div class="amount-card"><div class="amount-top"><span class="f-label">${label}</span></div><div class="amount-line"><span class="amount-cur">$</span><input class="money" id="${id}" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" placeholder="0" value="${esc(val)}" aria-label="${label}"></div></div>`;
   const dec = (label, id, val, ph) => field(label, `<input class="input" id="${id}" type="text" inputmode="decimal" autocorrect="off" spellcheck="false" placeholder="${ph}" value="${esc(val)}">`);
   let body = '';
-  if (invMode === 'value') body = `${dec('Valor de la cuotaparte', 'invValue', d.value, s.last ? formatAmountInput(String(s.last.value).replace('.', ','), 6) : '1.543,25')}${dateField('Fecha del valor')}`;
+  if (invMode === 'value') body = `${dec('Precio de la cuotaparte (como lo muestra Cocos)', 'invValue', d.value, s.last ? String(s.last.value).replace('.', ',') : '1,543255')}<p class="hint">Si lo tenés cada 1.000 cuotapartes (por ejemplo 1.543,25), la app lo convierte sola.</p>${dateField('Fecha del valor')}`;
   else if (invMode === 'confirm') {
     const m = s.movs.find((x) => x.id === invConfirmId);
     body = m ? `<div class="card"><div class="kv"><span class="k">Aporte de ${esc(m.holder)}</span><span class="v">${money(m.cents)}</span></div><div class="kv"><span class="k">Fecha</span><span class="v">${fdate(m.date)}</span></div><div class="kv"><span class="k">Provisorias</span><span class="v">${fmtU(m.units)}</span></div></div>
@@ -506,7 +513,7 @@ function invFormPage() {
   } else if (invMode === 'aporte') {
     body = `${holderChips()}${money_('Monto del aporte', 'invAmount', d.amount)}${dateField('Fecha del aporte')}
       ${field('Cuotapartes', `<div class="seg">${['Pendiente', 'Confirmado'].map((x) => `<button type="button" class="${x === d.status ? 'on' : ''}" data-inv-status="${x}">${x === 'Pendiente' ? 'Las asigna mañana' : 'Ya las sé'}</button>`).join('')}</div>`)}
-      ${d.status === 'Confirmado' ? dec('Cuotapartes asignadas', 'invUnits', d.units, '799,627') : ''}${accField('¿Sale de una cuenta tuya?')}`;
+      ${d.status === 'Confirmado' ? dec('Cuotapartes asignadas', 'invUnits', d.units, '1.606.993,01') : ''}${accField('¿Sale de una cuenta tuya?')}`;
   } else {
     body = `${holderChips()}${money_('Monto a retirar', 'invAmount', d.amount)}${dateField('Fecha del retiro')}${accField('¿Entra a una cuenta tuya?')}`;
   }
@@ -524,13 +531,14 @@ async function invSave() {
   const s = invState(), d = invDefaults(s), fund = s.fund, ia = invAccount();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date) || d.date > today()) throw Error('Revisá la fecha.');
   if (invMode === 'value') {
-    const v = parseDec(d.value); if (!(v > 0)) throw Error('Poné el valor de la cuotaparte (por ejemplo 1.543,25).');
+    let v = parseDec(d.value); if (!(v > 0)) throw Error('Poné el valor de la cuotaparte, como lo muestra Cocos (por ejemplo 1,543255).');
+    if (s.last) v = toFundScale(v, s.last.value);
     await store.enqueue({ t: 'invValue', rec: { id: store.newUuid(), date: d.date, fund, value: Math.round(v * 1e6) / 1e6, notes: '' } });
     return 'Valor de cuotaparte guardado. Se recalculó todo.';
   }
   if (invMode === 'confirm') {
     const m = s.movs.find((x) => x.id === invConfirmId); if (!m) throw Error('Ese aporte ya no está pendiente.');
-    const u = parseDec(d.units); if (!(u > 0)) throw Error('Poné las cuotapartes que asignó Cocos.');
+    const u = toFundScale(parseDec(d.units), m.units); if (!(u > 0)) throw Error('Poné las cuotapartes que asignó Cocos.');
     const ch = { units: Math.round(u * 1e6) / 1e6, status: 'Confirmado', value: Math.round(m.cents / 100 / u * 1e6) / 1e6 };
     const op = m.opId && store.ops.find((o) => o.id === m.opId && o.t === 'invAdd');
     if (op && !op.sent) await store.replaceOp(op.id, { rec: { ...op.rec, ...ch } });

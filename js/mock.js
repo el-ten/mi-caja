@@ -47,10 +47,10 @@ export function demoSeed(now = new Date()) {
   m[m.length - 1][17] = 'MC-00000000-0000-4000-8000-0000000000b3';
   const inv = {
     mov: [
-      ['INV-001', daysAgo(30, now), 'Cocos Pesos Plus', 'Mamá', 'Aporte', 600000, 1500, 400, 'Confirmado', '', '', '', 'Ejemplo', 'MC-00000000-0000-4000-8000-0000000000b1'],
-      ['INV-002', daysAgo(1, now), 'Cocos Pesos Plus', 'Yo', 'Aporte', 300000, 1543.25, 194.394, 'Pendiente', '', '', 'Banco', 'Ejemplo', 'MC-00000000-0000-4000-8000-0000000000b2'],
+      ['INV-001', daysAgo(30, now), 'Cocos Pesos Plus', 'Mamá', 'Aporte', 600000, 1.5, 400000, 'Confirmado', '', '', '', 'Ejemplo', 'MC-00000000-0000-4000-8000-0000000000b1'],
+      ['INV-002', daysAgo(1, now), 'Cocos Pesos Plus', 'Yo', 'Aporte', 300000, 1.54325, 194394.3, 'Pendiente', '', '', 'Banco', 'Ejemplo', 'MC-00000000-0000-4000-8000-0000000000b2'],
     ],
-    val: [[daysAgo(30, now), 'Cocos Pesos Plus', 1500, '', 'MC-00000000-0000-4000-8000-0000000000c1'], [daysAgo(1, now), 'Cocos Pesos Plus', 1543.25, '', 'MC-00000000-0000-4000-8000-0000000000c2']],
+    val: [[daysAgo(30, now), 'Cocos Pesos Plus', 1.5, '', 'MC-00000000-0000-4000-8000-0000000000c1'], [daysAgo(1, now), 'Cocos Pesos Plus', 1.54325, '', 'MC-00000000-0000-4000-8000-0000000000c2']],
   };
   return { mov: m, aju: [], props: {}, inv };
 }

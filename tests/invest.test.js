@@ -5,44 +5,45 @@ import { createMock, demoSeed, DEMO_TOKEN } from '../js/mock.js';
 const F = 'Cocos Pesos Plus';
 const mov = (x) => ({ fund: F, status: 'Confirmado', capitalCents: 0, gainCents: 0, ...x });
 
-// Datos iniciales reales del fondo (19/12/2026)
-const values = [{ date: '2026-12-19', fund: F, value: 1543.25 }];
-const mama = mov({ date: '2026-12-19', holder: 'Mamá', kind: 'Aporte', cents: 123402414, units: 799.627, value: 1543.25 });
-const yo = mov({ date: '2026-12-19', holder: 'Yo', kind: 'Aporte', cents: 248000000, units: provisionalUnits(248000000, 1543.25), value: 1543.25, status: 'Pendiente' });
+// Datos reales del fondo, en la escala de Cocos (precio por cuotaparte)
+const values = [{ date: '2026-12-19', fund: F, value: 1.54325 }, { date: '2026-12-21', fund: F, value: 1.543255 }];
+const mama = mov({ date: '2026-12-19', holder: 'Mamá', kind: 'Aporte', cents: 123402414, units: 799627, value: 1.54325 });
+const yo = mov({ date: '2026-12-19', holder: 'Yo', kind: 'Aporte', cents: 248000000, units: 1606993.01, value: 1.543255 });
 
-test('datos iniciales: 799,627 × 1.543,25 ≈ $ 1.234.024 y el total da $ 3.714.024', () => {
+test('datos iniciales: 799.627 × 1,54325 ≈ $ 1.234.024 y el aporte provisorio daba ≈ 1.607 mil cuotapartes', () => {
+  const s0 = fundState([mama, { ...yo, units: provisionalUnits(248000000, 1.54325), status: 'Pendiente' }], values.slice(0, 1), F);
+  const m0 = s0.holders.find((h) => h.name === 'Mamá'), y0 = s0.holders.find((h) => h.name === 'Yo');
+  assert.equal(m0.value, 123402437); // $ 1.234.024,37: $ 0,23 de redondeo con el aporte
+  assert.equal(y0.units, 1606998.218046); assert.equal(y0.value, 248000000); assert.equal(s0.pending.length, 1);
+  assert.equal((m0.share * 100).toFixed(1), '33.2'); assert.equal((y0.share * 100).toFixed(1), '66.8');
+  // Confirmado por Cocos el 21/12: 1.606.993,01 cuotapartes a $ 1,543255
   const s = fundState([mama, yo], values, F);
   const m = s.holders.find((h) => h.name === 'Mamá'), y = s.holders.find((h) => h.name === 'Yo');
-  assert.equal(m.value, 123402437); // $ 1.234.024,37 (la diferencia de $ 0,23 con el aporte es redondeo de Cocos)
-  assert.ok(Math.abs(m.value - 123402414) < 100);
-  assert.equal(y.units, 1606.998218); assert.equal(y.pendingUnits, 1606.998218);
-  assert.equal(y.value, 248000000);
-  assert.ok(Math.abs(s.total - 371402414) < 100);
-  assert.equal((m.share * 100).toFixed(1), '33.2'); assert.equal((y.share * 100).toFixed(1), '66.8');
-  assert.equal(s.pending.length, 1);
+  assert.equal(y.value, 248000000); assert.equal(y.gain, 0);
+  assert.equal(m.value, 123402837); assert.equal(m.gain, 423);
+  assert.equal(s.total, 371402837); assert.equal(s.pending.length, 0);
 });
 
 test('el valor de cuotaparte sube: cada uno gana según sus cuotapartes', () => {
-  const s = fundState([mama, yo], [...values, { date: '2026-12-26', fund: F, value: 1560 }], F);
+  const vals = [...values, { date: '2026-12-26', fund: F, value: 1.56 }];
+  const s = fundState([mama, yo], vals, F);
   const m = s.holders.find((h) => h.name === 'Mamá'), y = s.holders.find((h) => h.name === 'Yo');
-  assert.equal(lastValue(values.concat({ date: '2026-12-26', fund: F, value: 1560 }), F).value, 1560);
-  assert.equal(m.value, Math.round(799.627 * 1560 * 100)); assert.equal(m.gain, m.value - 123402414);
-  assert.equal(y.gain, Math.round(1606.998218 * 1560 * 100) - 248000000);
-  assert.ok(Math.abs(y.gainPct - (1560 / 1543.25 - 1)) < 1e-6);
+  assert.equal(lastValue(vals, F).value, 1.56);
+  assert.equal(m.value, Math.round(799627 * 1.56 * 100)); assert.equal(m.gain, m.value - 123402414);
+  assert.equal(y.gain, Math.round(1606993.01 * 1.56 * 100) - 248000000);
 });
 
 test('retiro: se separa en ganancia y capital en forma proporcional', () => {
-  const vals = [...values, { date: '2026-12-26', fund: F, value: 1560 }];
+  const vals = [...values, { date: '2026-12-26', fund: F, value: 1.56 }];
   const m = fundState([mama, yo], vals, F).holders.find((h) => h.name === 'Mamá');
-  const r = withdrawalSplit(m, 10000000, 1560); // retira $ 100.000
+  const r = withdrawalSplit(m, 10000000, 1.56); // retira $ 100.000
   assert.equal(r.gainCents, Math.round(10000000 * m.gain / m.value));
   assert.equal(r.gainCents + r.capitalCents, 10000000);
-  assert.equal(r.units, Math.round(100000 / 1560 * 1e6) / 1e6);
-  // Después del retiro, la ganancia que le queda se mantiene en la misma proporción
-  const after = fundState([mama, yo, mov({ date: '2026-12-26', holder: 'Mamá', kind: 'Retiro', cents: 10000000, units: r.units, value: 1560, ...r })], vals, F).holders.find((h) => h.name === 'Mamá');
+  assert.equal(r.units, Math.round(100000 / 1.56 * 1e6) / 1e6);
+  const after = fundState([mama, yo, mov({ date: '2026-12-26', holder: 'Mamá', kind: 'Retiro', cents: 10000000, units: r.units, value: 1.56, ...r })], vals, F).holders.find((h) => h.name === 'Mamá');
   assert.equal(after.net, 123402414 - r.capitalCents);
   assert.ok(Math.abs(after.gain / after.value - m.gain / m.value) < 1e-6);
-  assert.throws(() => withdrawalSplit(m, m.value + 10000, 1560), /No alcanza/);
+  assert.throws(() => withdrawalSplit(m, m.value + 10000, 1.56), /No alcanza/);
 });
 
 test('servidor: guarda aportes, valores y la confirmación de cuotapartes, sin duplicar', () => {

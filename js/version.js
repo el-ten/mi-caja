@@ -1,3 +1,3 @@
 // Versión visible de la app (se muestra en Ajustes). Subirla en cada publicación.
-export const VERSION = '2.8.0';
-export const VERSION_FECHA = '19/12/2026';
+export const VERSION = '2.8.1';
+export const VERSION_FECHA = '21/12/2026';
