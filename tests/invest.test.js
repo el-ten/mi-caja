@@ -78,3 +78,23 @@ test('disponible: pasar plata al fondo lo baja y retirarla lo sube; la parte del
   const s = h({ action: 'read' }).summary;
   assert.equal(s.cash, cash0 - 3000000); assert.equal(s.expense, h({ action: 'read' }).summary.expense);
 });
+
+test('valor estimado de hoy: proyecta con lo que rindió entre los últimos precios reales', async () => {
+  const { estimateValue } = await import('../js/invest.js');
+  const vals = [{ date: '2026-12-01', fund: F, value: 1.5 }, { date: '2026-12-11', fund: F, value: 1.515 }];
+  const e = estimateValue(vals, F, '2026-12-21');
+  const daily = Math.pow(1.515 / 1.5, 1 / 10) - 1;
+  assert.ok(Math.abs(e.daily - daily) < 1e-12); assert.equal(e.days, 10);
+  assert.equal(e.value, Math.round(1.515 * Math.pow(1 + daily, 10) * 1e6) / 1e6);
+  // Prefiere una base de al menos 3 días antes del último precio
+  const e2 = estimateValue([...vals, { date: '2026-12-12', fund: F, value: 1.5165 }], F, '2026-12-21');
+  assert.equal(e2.base.date, '2026-12-01');
+  // Sin estimación: precio de hoy, un solo precio, o datos raros
+  assert.equal(estimateValue(vals, F, '2026-12-11'), null);
+  assert.equal(estimateValue(vals.slice(1), F, '2026-12-21'), null);
+  assert.equal(estimateValue([{ date: '2026-12-01', fund: F, value: 1 }, { date: '2026-12-02', fund: F, value: 2 }], F, '2026-12-05'), null);
+  // fundState con today valúa con el estimado; sin today, con el real
+  const s = fundState([mama], vals, F, { today: '2026-12-21' }), r = fundState([mama], vals, F);
+  assert.equal(s.holders[0].value, Math.round(799627 * e.value * 100)); assert.equal(r.holders[0].value, Math.round(799627 * 1.515 * 100));
+  assert.equal(r.est, null);
+});

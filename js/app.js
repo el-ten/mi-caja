@@ -387,7 +387,10 @@ function parseDec(raw) {
   return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 }
 function invFund() { const i = book.inv; return (i.movs[0] && i.movs[0].fund) || (i.values[0] && i.values[0].fund) || DEFAULT_FUND; }
+// invState: con el último precio real (para cargar y para retiros). invView: para mostrar, con el valor estimado de hoy.
 function invState() { return fundState(book.inv.movs, book.inv.values, invFund()); }
+function invView() { return fundState(book.inv.movs, book.inv.values, invFund(), { today: today() }); }
+const fmtRate = (d) => `${(d * 100).toLocaleString('es-AR', { minimumFractionDigits: 3, maximumFractionDigits: 3 })} % por día (≈ ${((Math.pow(1 + d, 365) - 1) * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })} % anual)`;
 const invCanWrite = () => store.config.mode === 'demo' || book.inv.available;
 const invAccount = () => invAccounts(book.catalog)[0] || '';
 const liquidAccounts = () => nonCredit();
@@ -395,7 +398,7 @@ function nextBusinessDay(iso) { const d = new Date(iso + 'T12:00:00'); do d.setD
 function iso8601(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 
 function invSection() {
-  const s = invState();
+  const s = invView();
   if (!s.movs.length && !s.last) {
     if (!invCanWrite()) return '';
     return `<section class="sec"><div class="sec-head"><h2 class="sec-title">Inversiones</h2></div><button type="button" class="card tap row-flex mov" data-page="inv"><span class="crop crop-blue">${icon('chart', 22)}</span><span class="grow"><span class="ct">Fondo de inversión</span><span class="sub">Llevá tu fondo con cuotapartes</span></span>${icon('right', 18)}</button></section>`;
@@ -405,15 +408,16 @@ function invSection() {
   return `<section class="sec"><div class="sec-head"><h2 class="sec-title">Inversiones</h2></div>
   <button type="button" class="card tap row-flex mov" data-page="inv">
     <span class="crop crop-blue">${icon('chart', 22)}</span>
-    <span class="grow"><span class="ct">${esc(s.fund)}</span><span class="sub">${me ? `Tu parte · ganancia ${signed(me.gain)}${me.gainPct != null ? ` (${fmtPct(me.gainPct)})` : ''}` : 'Sin aportes tuyos'}</span>
+    <span class="grow"><span class="ct">${esc(s.fund)}</span><span class="sub">${me ? `Tu parte · ganancia ${s.est ? 'estimada ' : ''}${signed(me.gain)}${me.gainPct != null ? ` (${fmtPct(me.gainPct)})` : ''}` : 'Sin aportes tuyos'}</span>
     ${others.length ? `<span class="sub">${others.map((h) => `${esc(h.name)}: ${money(h.value)} (aparte)`).join(' · ')}</span>` : ''}
     ${s.pending.length ? '<span class="mov-chips"><span class="chip chip-warn">Aporte por confirmar</span></span>' : ''}</span>
-    <span class="mov-amt"><b class="lit">${me && me.value != null ? money(me.value) : '—'}</b><small>no suma al disponible</small></span></button></section>`;
+    <span class="mov-amt"><b class="lit">${me && me.value != null ? money(me.value) : '—'}</b><small>${s.est ? 'estimado hoy' : 'no suma al disponible'}</small></span></button></section>`;
 }
 
 function invPage() {
-  const s = invState(), can = invCanWrite();
-  const sub = s.last ? `${s.fund} · cuotaparte ${fmtV(s.last.value)} al ${fdate(s.last.date)}` : `${s.fund} · todavía sin valor de cuotaparte`;
+  const s = invView(), can = invCanWrite();
+  const sub = !s.last ? `${s.fund} · todavía sin valor de cuotaparte` : s.est ? `${s.fund} · cuotaparte estimada hoy ${fmtV(s.est.value)}` : `${s.fund} · cuotaparte ${fmtV(s.last.value)} al ${fdate(s.last.date)}`;
+  const tag = s.est ? ' <span class="chip chip-info">Estimado</span>' : '';
   const hist = [...s.movs.map((m) => ({ k: 'm', d: m.date, o: m.order || 0, m })), ...book.inv.values.filter((v) => v.fund === s.fund).map((v) => ({ k: 'v', d: v.date, o: v.order || 0, v }))]
     .sort((a, b) => b.d.localeCompare(a.d) || b.o - a.o);
   const syncChip = (x) => (x.sync === 'failed' ? `<span class="chip chip-err">No se pudo enviar</span>` : x.sync === 'pending' ? '<span class="chip chip-warn">Sin subir</span>' : '');
@@ -421,17 +425,18 @@ function invPage() {
   ${invHead('home', 'Inversiones', sub)}
   ${!can ? `<a class="note note-warn note-btn" href="guia.html#actualizar">${icon('alert', 20)}<span>Para guardar inversiones en tu planilla hay que actualizar el programa de la planilla (versión 5). Tocá para ver cómo.</span>${icon('right', 18)}</a>` : ''}
   <div class="card">
-    <div class="kv"><span class="k">Valor total del fondo</span><span class="v strong">${s.total != null ? money(s.total) : '—'}</span></div>
+    <div class="kv"><span class="k">Valor total del fondo${tag}</span><span class="v strong">${s.total != null ? money(s.total) : '—'}</span></div>
     <div class="kv"><span class="k">Cuotapartes en total</span><span class="v">${fmtU(s.totalUnits)}</span></div>
-    ${s.last && s.last.date < today() ? `<p class="hint">El último valor de cuotaparte es del ${fdate(s.last.date)}. Cargá el de hoy para ver lo actualizado.</p>` : ''}
+    ${s.est ? `<p class="hint">Estimado con lo que rindió entre el ${fdate(s.est.base.date)} y el ${fdate(s.est.last.date)}: ${fmtRate(s.est.daily)}. Último precio real: ${fmtV(s.est.last.value)} del ${fdate(s.est.last.date)}. Cargá el de Cocos para que sea exacto (sí o sí antes de un retiro).</p>`
+      : s.last && s.last.date < today() ? `<p class="hint">El último valor de cuotaparte es del ${fdate(s.last.date)}. Con dos precios en días distintos la app estima el de hoy; cargá el de Cocos para que sea exacto.</p>` : ''}
   </div>
   ${s.pending.map((m) => `<div class="note note-warn">${icon('clock', 20)}<span class="grow">Aporte de <b>${esc(m.holder)}</b> por confirmar: ${money(m.cents)} · ${fmtU(m.units)} cuotapartes provisorias.</span>${can ? `<button class="btn btn-soft btn-sm" type="button" data-inv-confirm="${esc(m.id)}">Confirmar</button>` : ''}</div>`).join('')}
   ${s.holders.map((h) => `<div class="card">
     <div class="row-flex"><b class="grow">${esc(h.name)}${h.name === 'Yo' ? '' : ' <small class="muted">(no suma a tu disponible)</small>'}</b><span class="chip chip-info">${(h.share * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })} %</span></div>
     <div class="kv"><span class="k">Puso (neto)</span><span class="v">${money(h.net)}</span></div>
     <div class="kv"><span class="k">Cuotapartes</span><span class="v">${fmtU(h.units)}</span></div>
-    <div class="kv"><span class="k">Vale hoy</span><span class="v strong">${h.value != null ? money(h.value) : '—'}</span></div>
-    <div class="kv"><span class="k">Ganó</span><span class="v ${h.gain >= 0 ? 'lit-in' : 'lit-out'}">${signed(h.gain)}${h.gainPct != null ? ` · ${fmtPct(h.gainPct)}` : ''}</span></div>
+    <div class="kv"><span class="k">Vale hoy${tag}</span><span class="v strong">${h.value != null ? money(h.value) : '—'}</span></div>
+    <div class="kv"><span class="k">Ganó${s.est ? ' (estimado)' : ''}</span><span class="v ${h.gain >= 0 ? 'lit-in' : 'lit-out'}">${signed(h.gain)}${h.gainPct != null ? ` · ${fmtPct(h.gainPct)}` : ''}</span></div>
     ${h.pendingUnits ? `<p class="hint">Incluye ${fmtU(h.pendingUnits)} cuotapartes provisorias (aporte sin confirmar).</p>` : ''}
     ${h.withdrawn ? `<p class="hint">Retiró ${money(h.withdrawn)}: ${money(h.gainOut)} de ganancia y ${money(h.capitalOut)} de capital.</p>` : ''}
   </div>`).join('') || emptyState('piggy', 'Sin movimientos', 'Cargá el valor de la cuotaparte y el primer aporte.')}
